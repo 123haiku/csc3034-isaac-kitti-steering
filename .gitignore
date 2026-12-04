@@ -1,0 +1,19 @@
+# Python dependencies
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+
+# Datasets & generated training artifacts
+kitti_data/
+*.data
+assignment2_kitti_outputs/sample_kitti_frames/
+assignment2_outputs/
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
