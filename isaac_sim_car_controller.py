@@ -16,10 +16,11 @@ from isaacsim import SimulationApp
 
 parser = argparse.ArgumentParser(description="NVIDIA Isaac Sim Autonomous Vehicle CNN Controller")
 parser.add_argument("--headless", action="store_true", help="Run Isaac Sim without GUI window")
-parser.add_argument("--steps", type=int, default=300, help="Number of simulation steps to run")
+parser.add_argument("--steps", type=int, default=600, help="Number of simulation steps to run")
 parser.add_argument("--speed", type=float, default=0.60, help="Forward vehicle speed in m/s")
 parser.add_argument("--infer-interval", type=int, default=3, help="Run CNN inference every N physics steps")
 parser.add_argument("--steer-gain", type=float, default=2.5, help="Angular velocity gain on CNN steering prediction")
+parser.add_argument("--mode", choices=["hybrid", "cnn"], default="hybrid", help="Controller mode: hybrid (DAVE-2 CNN + Mamdani Fuzzy Supervisor) or cnn (pure DAVE-2 CNN)")
 parser.add_argument("--weights-npz", default="assignment2_kitti_outputs/kitti_cnn_weights.npz", help="Portable CNN weights (.npz)")
 parser.add_argument("--out-dir", default="assignment2_kitti_outputs", help="Directory for captures & telemetry")
 args, _ = parser.parse_known_args()
@@ -56,6 +57,7 @@ from isaacsim.sensors.experimental.rtx import CameraSensor, RtxCamera
 from isaacsim.storage.native import get_assets_root_path
 
 from cnn_numpy_inference import NumpyDave2CNN
+from generate_hybrid_diagrams import mamdani_authority, membership_authority
 
 
 def preprocess_frame(rgba_np: np.ndarray, width: int = 200, height: int = 66) -> np.ndarray:
@@ -110,7 +112,7 @@ def add_box(
     return cube
 
 
-def build_urban_road_scene(stage):
+def build_urban_road_scene(stage, road_end_x: float = 12.0):
     """Builds a Jetbot-scaled curved urban road with lane lines, curbs, buildings, and trees."""
     UsdGeom.Xform.Define(stage, "/World/Environment")
     UsdGeom.Xform.Define(stage, "/World/Materials")
@@ -125,11 +127,13 @@ def build_urban_road_scene(stage):
     mat_leaf = create_material(stage, "/World/Materials/Leaf", (0.13, 0.45, 0.17), 0.8)
 
     # Thin visual grass verge above grid at z=0 (no collision so Jetbot rolls on default_environment.usd)
-    add_box(stage, "/World/Environment/VisualVerge", (30.0, 20.0, 0.0008), (4.0, 0.0, 0.0004), 0.0, mat_grass, collision=False)
+    verge_len = road_end_x + 20.0
+    verge_cx = (road_end_x - 2.0) * 0.5
+    add_box(stage, "/World/Environment/VisualVerge", (verge_len, 20.0, 0.0008), (verge_cx, 0.0, 0.0004), 0.0, mat_grass, collision=False)
 
     road_w = 0.76
-    seg_len = 0.45
-    xs = np.arange(-1.0, 9.0, 0.35)
+    seg_len = 0.48
+    xs = np.arange(-1.0, road_end_x, 0.40)
     for idx, x in enumerate(xs):
         y = road_center_y(float(x))
         yaw_rad = road_heading_rad(float(x))
@@ -305,7 +309,8 @@ def main():
     )
 
     stage = omni.usd.get_context().get_stage()
-    build_urban_road_scene(stage)
+    road_end_x = float(min(45.0, max(12.0, math.ceil((args.steps / 60.0) * float(args.speed) + 6.0))))
+    build_urban_road_scene(stage, road_end_x=road_end_x)
     car_trans_op, car_rot_op = build_visual_vehicle(stage)
 
     init_yaw = road_heading_rad(0.0)
@@ -351,14 +356,19 @@ def main():
     print(f"[INFO] Tracking chassis prim: {chassis_prim.GetPath()}", flush=True)
     xform_cache = UsdGeom.XformCache(Usd.TimeCode.Default())
 
+    w_univ = np.linspace(0.0, 1.0, 101)
+    w_mfs = membership_authority(w_univ)
+    road_half_w = 0.38
+    geom_scale = 2.0 / road_half_w  # Maps 0.38 m Jetbot half-lane -> 2.0 m full-scale urban half-lane
+
     telemetry_rows = []
     saved_front = False
     forward_speed = float(args.speed)
     pred_steering = 0.0
 
     print(
-        f"[INFO] Running NVIDIA Isaac Sim closed-loop CNN driving simulation "
-        f"(speed={forward_speed:.2f} m/s, infer_interval={args.infer_interval})...",
+        f"[INFO] Running NVIDIA Isaac Sim closed-loop driving simulation "
+        f"(mode={args.mode}, speed={forward_speed:.2f} m/s, infer_interval={args.infer_interval}, road_end_x={road_end_x:.1f} m)...",
         flush=True,
     )
     for step in range(args.steps):
@@ -386,7 +396,22 @@ def main():
                     Image.fromarray(rgb_np[:, :, :3].astype(np.uint8)).save(out_dir / "isaac_sim_front_camera.png")
                     saved_front = True
 
-        steering_cmd = float(np.clip(pred_steering * float(args.steer_gain), -0.50, 0.50))
+        road_yaw = road_heading_rad(vx)
+        lat_err = (vy - road_center_y(vx)) * math.cos(road_yaw)
+        yaw_err = math.atan2(math.sin(road_yaw - yaw), math.cos(road_yaw - yaw))
+        omega_cnn = float(np.clip(pred_steering * float(args.steer_gain), -0.50, 0.50))
+
+        if args.mode == "hybrid":
+            curb_clearance_sim = max(0.0, road_half_w - abs(lat_err))
+            d_full = float(np.clip(curb_clearance_sim * geom_scale, 0.0, 2.0))
+            v_full = float(np.clip(forward_speed * geom_scale, 0.0, 15.0))
+            w_cnn = mamdani_authority(d_full, v_full, w_univ, w_mfs)
+            omega_safe = float(np.clip(2.0 * yaw_err - 3.5 * lat_err, -1.2, 1.2))
+            steering_cmd = float(np.clip(w_cnn * omega_cnn + (1.0 - w_cnn) * omega_safe, -1.2, 1.2))
+        else:
+            w_cnn = 1.0
+            steering_cmd = omega_cnn
+
         wheel_cmds = controller.forward([forward_speed, steering_cmd])
         vehicle.apply_wheel_actions(wheel_cmds)
 
@@ -398,8 +423,10 @@ def main():
             "pos_x": vx,
             "pos_y": vy,
             "road_center_y": road_center_y(vx),
+            "lat_err_m": lat_err,
             "yaw_rad": yaw,
             "cnn_raw_steering_rad": pred_steering,
+            "fuzzy_w_cnn": w_cnn,
             "applied_angular_cmd": steering_cmd,
             "wheel_left_rad_s": float(w_vals[0]),
             "wheel_right_rad_s": float(w_vals[1]),
@@ -408,7 +435,7 @@ def main():
         if step % 60 == 0:
             print(
                 f"  Step [{step:03d}/{args.steps:03d}] Pos=({vx:+.3f}, {vy:+.3f}) Yaw={yaw:+.3f} rad | "
-                f"CNN Steering={pred_steering:+.5f} rad | Wheels=({w_vals[0]:.2f}, {w_vals[1]:.2f})",
+                f"Lat={lat_err:+.3f}m w_CNN={w_cnn:.2f} | CNN={pred_steering:+.5f} rad | Wheels=({w_vals[0]:.2f}, {w_vals[1]:.2f})",
                 flush=True,
             )
 
@@ -484,7 +511,12 @@ def main():
     ax2 = axes[1].twinx()
     ax2.plot(times, wl, color="#2ca02c", linestyle=":", label="Left Wheel (rad/s)", alpha=0.85)
     ax2.plot(times, wr, color="#9467bd", linestyle="-.", label="Right Wheel (rad/s)", alpha=0.85)
-    axes[1].set_title("Closed-Loop CNN Inference & Wheel Actuation", fontweight="bold")
+    plot_title = (
+        "Closed-Loop Hybrid Neuro-Fuzzy & Wheel Actuation"
+        if args.mode == "hybrid"
+        else "Closed-Loop CNN Inference & Wheel Actuation"
+    )
+    axes[1].set_title(plot_title, fontweight="bold")
     axes[1].set_xlabel("Simulation Time (s)")
     axes[1].set_ylabel("CNN Steering Output (rad)", color="#d62728")
     ax2.set_ylabel("Wheel Velocity (rad/s)")

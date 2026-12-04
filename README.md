@@ -9,7 +9,7 @@ This repository contains the complete implementation, benchmark evaluation, NVID
 - **Real-World Dataset:** 583 synchronized frames across 6 **KITTI Raw Data** urban driving drives (`2011_09_26_drive_0001_sync`, `0002`, `0005`, `0013`, `0048`, `0052`), pairing front RGB frames (`image_02`) with OXTS GPS/IMU telemetry (`v_f`, `ω_z`) via `download_kitti.py`.
 - **Neural Network:** 9-layer NVIDIA DAVE-2-inspired Convolutional Neural Network (`252,691` parameters; 5 `Conv2d` + `BatchNorm2d` + `ELU` layers and 4 `Linear` layers) predicting continuous steering angle `θ` from `66 × 200` cropped road ROI frames.
 - **Simulation Platform (Compulsory):** **NVIDIA Isaac Sim 6.2.0** standalone Python API (`isaac_sim_car_controller.py`) driving a `WheeledRobot` along a procedural OpenUSD curved urban road track using live `320 × 480` RTX `CameraSensor` inference via `NumpyDave2CNN`.
-- **Hybrid Intelligent System (Report):** **Mamdani Neuro-Fuzzy Supervisory Controller (ANFIS)** blending DAVE-2 CNN predictions with curb-distance and vehicle-speed safety rules (`generate_hybrid_diagrams.py`).
+- **Hybrid Intelligent System (Live + Report):** **Mamdani Neuro-Fuzzy Supervisory Controller (ANFIS)** blending DAVE-2 CNN predictions with curb-distance and vehicle-speed safety rules (`generate_hybrid_diagrams.py` & `isaac_sim_car_controller.py`).
 
 ## Benchmark Results (Held-Out KITTI Test Set, `N = 87`)
 
@@ -65,9 +65,9 @@ D:\isaac-sim\python.bat generate_hybrid_diagrams.py --out-dir assignment2_kitti_
 
 ### 4. Run Closed-Loop Simulation in NVIDIA Isaac Sim 6.2.0
 ```powershell
-D:\isaac-sim\python.bat isaac_sim_car_controller.py --steps 300
+D:\isaac-sim\python.bat isaac_sim_car_controller.py --steps 600
 ```
-*(Runs at default `--speed 0.60` m/s, `--infer-interval 3` (`20 Hz` CNN inference under `60 Hz` physics stepping), and `--steer-gain 2.5`; add `--headless --weights-npz assignment2_kitti_outputs/kitti_cnn_weights.npz --out-dir assignment2_kitti_outputs` for headless batch capture.)*
+*(Runs default `--mode hybrid` (DAVE-2 CNN + live Mamdani Fuzzy Supervisor), `--speed 0.60` m/s, `--infer-interval 3` (`20 Hz` CNN inference under `60 Hz` physics stepping), and `--steer-gain 2.5`; pass `--steps 3000` for an extended multi-curve drive, `--mode cnn` for pure-CNN ablation, or `--headless --weights-npz assignment2_kitti_outputs/kitti_cnn_weights.npz --out-dir assignment2_kitti_outputs` for headless batch capture.)*
 
 ### 5. Export Formatted Word Report (`.docx`)
 ```powershell
