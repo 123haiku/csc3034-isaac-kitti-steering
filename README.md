@@ -1,51 +1,75 @@
 # CSC3034 Computational Intelligence — Assignment 2
 
-**End-to-End Autonomous Vehicle Steering Angle Prediction using the KITTI Vision Benchmark & NVIDIA Isaac Sim**
+**End-to-End Autonomous Vehicle Steering Angle Prediction on the KITTI Vision Benchmark in NVIDIA Isaac Sim with Hybrid Neuro-Fuzzy Supervision**
 
 ## Overview
 
-This repository contains the neural network training pipeline, NVIDIA Isaac Sim vehicle controller, and report documentation for **CSC3034 Assignment 2 (2026 September Semester)**.
+This repository contains the complete implementation, benchmark evaluation, NVIDIA Isaac Sim 6.2.0 simulation, and final report for **CSC3034 Computational Intelligence — Assignment 2 (2026 September Semester)**.
 
-- **Dataset:** [KITTI Vision Benchmark Suite](https://www.cvlibs.net/datasets/kitti/) (front-facing RGB frames + OXTS GPS/IMU telemetry, with synthetic road-frame fallback for standalone testing).
-- **Neural Network:** 9-layer NVIDIA DAVE-2-inspired Convolutional Neural Network (5 `Conv2d` layers + 4 `Linear` layers) predicting continuous steering angles from `66x200` cropped RGB road frames.
-- **Simulation Platform:** NVIDIA Isaac Sim standalone Python API (`isaac_sim_car_controller.py`) streaming a virtual front camera into the trained CNN to drive a wheeled vehicle chassis.
-- **Proposed Hybrid Intelligent System (Report):** **Adaptive Neuro-Fuzzy Inference System (ANFIS) / Mamdani Fuzzy Supervisor** that constrains erratic CNN steering predictions using curb-distance and vehicle-speed safety rules.
+- **Real-World Dataset:** 583 synchronized frames across 6 **KITTI Raw Data** urban driving drives (`2011_09_26_drive_0001_sync`, `0002`, `0005`, `0013`, `0048`, `0052`), pairing front RGB frames (`image_02`) with OXTS GPS/IMU telemetry (`v_f`, `ω_z`) via `download_kitti.py`.
+- **Neural Network:** 9-layer NVIDIA DAVE-2-inspired Convolutional Neural Network (`252,691` parameters; 5 `Conv2d` + `BatchNorm2d` + `ELU` layers and 4 `Linear` layers) predicting continuous steering angle `θ` from `66 × 200` cropped road ROI frames.
+- **Simulation Platform (Compulsory):** **NVIDIA Isaac Sim 6.2.0** standalone Python API (`isaac_sim_car_controller.py`) driving a `WheeledRobot` along a procedural OpenUSD curved urban road track using live `320 × 480` RTX `CameraSensor` inference via `NumpyDave2CNN`.
+- **Hybrid Intelligent System (Report):** **Mamdani Neuro-Fuzzy Supervisory Controller (ANFIS)** blending DAVE-2 CNN predictions with curb-distance and vehicle-speed safety rules (`generate_hybrid_diagrams.py`).
+
+## Benchmark Results (Held-Out KITTI Test Set, `N = 87`)
+
+| Model | Parameters | Epochs | Test MSE (`rad²`) | Test RMSE (`rad`) | Test MAE (`rad`) | Test `R²` | Latency (`ms/frame`) |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| Mean Baseline | 1 | — | 0.00271 | 0.05204 | 0.02792 | -0.0000 | — |
+| Feedforward MLP | 2,551,681 | 28 | 0.00055 | 0.02356 | 0.01628 | 0.7951 | 0.06 |
+| **DAVE-2 CNN (Ours)** | **252,691** | **43** | **0.00017** | **0.01311** | **0.00865** | **0.9365** | **0.41** |
+
+![Dataset EDA](assignment2_kitti_outputs/dataset_eda.png)
+![Benchmark Comparison](assignment2_kitti_outputs/benchmark_comparison.png)
+![NVIDIA Isaac Sim Urban Road Overview](assignment2_kitti_outputs/isaac_sim_overview.png)
+![NVIDIA Isaac Sim Telemetry](assignment2_kitti_outputs/isaac_sim_telemetry.png)
+![Hybrid Neuro-Fuzzy Supervisor](assignment2_kitti_outputs/hybrid_neuro_fuzzy_system.png)
 
 ## Project Structure
 
 ```text
 .
-├── train_kitti_steering.py        # PyTorch CNN training, evaluation, ONNX export & plots
-├── isaac_sim_car_controller.py    # NVIDIA Isaac Sim closed-loop camera-to-steering controller
+├── download_kitti.py                # Downloads & extracts 6 real KITTI raw drives (583 frames)
+├── train_kitti_steering.py          # Trains DAVE-2 CNN + MLP benchmark, exports weights & plots
+├── cnn_numpy_inference.py           # Portable NumPy CNN runner (1.49e-08 parity with PyTorch)
+├── isaac_sim_car_controller.py      # NVIDIA Isaac Sim 6.2.0 closed-loop RTX camera controller
+├── generate_hybrid_diagrams.py      # Generates Mamdani fuzzy membership & arbitration surface plots
+├── export_report_docx.py            # Exports docs/assignment2_report.md to formatted Word (.docx)
 ├── docs/
-│   └── assignment2_report.md      # Assignment report covering all 10 rubric sections (<10 pages)
+│   ├── assignment2_report.md        # Complete 10-section technical report
+│   └── CSC3034_Assignment2_Report.docx  # Submission-ready Word report (6 pages, <10 limit)
+├── assignment2_kitti_outputs/       # Trained CNN weights (.pth/.npz), metrics JSON, CSV & 300-DPI plots
 ├── alternatives/
-│   └── wall_following_robot/      # Earlier prototype scripts (UCI 24-sensor MLP + Isaac Sim)
+│   └── wall_following_robot/        # Archived earlier UCI 24-sensor prototype
 ├── requirements.txt
 └── .gitignore
 ```
 
-## Quick Start
+## Reproduction Commands
 
-### 1. Install Dependencies
-```bash
-pip install -r requirements.txt
-```
-
-### 2. Train & Evaluate the CNN
-Place extracted KITTI raw sequences under `kitti_data/` (or run directly to test with the built-in synthetic road generator):
-```bash
-python train_kitti_steering.py
-```
-Outputs (`.pth`, `.onnx`, and `kitti_performance_curves.png`) are saved to `assignment2_kitti_outputs/`.
-
-### 3. Run in NVIDIA Isaac Sim
-Execute via Isaac Sim's bundled Python launcher:
+### 1. Download Real KITTI Sequences (583 frames)
 ```powershell
-# Windows (from Isaac Sim install directory)
-.\python.bat path\to\isaac_sim_car_controller.py
+python download_kitti.py --out kitti_data
 ```
-```bash
-# Linux (from Isaac Sim install directory)
-./python.sh path/to/isaac_sim_car_controller.py
+
+### 2. Train & Benchmark DAVE-2 CNN and Feedforward MLP
+Using NVIDIA Isaac Sim's bundled Python (includes PyTorch CUDA) or a standard PyTorch environment (`pip install -r requirements.txt`):
+```powershell
+D:\isaac-sim\python.bat train_kitti_steering.py --kitti-dir kitti_data --out-dir assignment2_kitti_outputs
+```
+
+### 3. Generate Hybrid Neuro-Fuzzy Diagrams
+```powershell
+D:\isaac-sim\python.bat generate_hybrid_diagrams.py --out-dir assignment2_kitti_outputs
+```
+
+### 4. Run Closed-Loop Simulation in NVIDIA Isaac Sim 6.2.0
+```powershell
+D:\isaac-sim\python.bat isaac_sim_car_controller.py --headless --steps 300 --weights-npz assignment2_kitti_outputs/kitti_cnn_weights.npz --out-dir assignment2_kitti_outputs
+```
+*(Omit `--headless` to watch the interactive 3D simulation viewport.)*
+
+### 5. Export Formatted Word Report (`.docx`)
+```powershell
+python export_report_docx.py
 ```

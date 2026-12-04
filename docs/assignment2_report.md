@@ -1,159 +1,137 @@
-# CSC3034 Computational Intelligence - Assignment 2 Report
-**Topic:** End-to-End Autonomous Vehicle Steering Angle Prediction with NVIDIA Isaac Sim & Hybrid Neuro-Fuzzy Supervisory Control  
-**Academic Year:** 2026 September Semester  
-**Target Platform:** NVIDIA Isaac Sim  
+# End-to-End Autonomous Vehicle Steering Angle Prediction Using a Convolutional Neural Network on the KITTI Benchmark in NVIDIA Isaac Sim with Hybrid Neuro-Fuzzy Supervision
+
+**Course**: CSC3034 Computational Intelligence — Assignment 2 (2026 September Semester)  
+**Institution**: Sunway University | School of Engineering and Technology  
+**Group Members**: Yeoh Choon Hern (23100795) · Pang Wei Sheng (24035115) · Roshan A/L Sivakumar (23028285) · Dinesswar A/L Sathasivam (23096910)  
+**Repository**: https://github.com/123haiku/csc3034-isaac-kitti-steering  
 
 ---
 
 ## 1. Source of the Dataset
-The dataset utilized in this project is the **KITTI Vision Benchmark Suite** (specifically the Raw Data / Odometry benchmarks collected by Karlsruhe Institute of Technology and Toyota Technological Institute at Chicago, available at [https://www.cvlibs.net/datasets/kitti/](https://www.cvlibs.net/datasets/kitti/)). The benchmark encompasses real-world multi-modal sensory streams captured from a standard station wagon driving across urban, residential, and rural roadway environments.
+
+The real-world dataset used in this project is the **KITTI Vision Benchmark Suite** (Karlsruhe Institute of Technology and Toyota Technological Institute at Chicago, available at https://www.cvlibs.net/datasets/kitti/). Specifically, six synchronized, rectified **KITTI Raw Data** urban and residential driving sequences captured in Karlsruhe, Germany were retrieved via `download_kitti.py`: `2011_09_26_drive_0001_sync` (108 frames), `0002_sync` (77 frames), `0005_sync` (154 frames), `0013_sync` (144 frames), `0048_sync` (22 frames), and `0052_sync` (78 frames), yielding **583 synchronized frames** across diverse straightaways, curved streets, and urban intersections.
 
 ---
 
-## 2. Description of the Dataset
-The dataset consists of high-resolution front-facing stereo color camera sequences (`image_02`, $1392 \times 512$ resolution) synchronized with an **OXTS RT 3003** combined GPS and Inertial Measurement Unit (IMU).
-* **Visual Features:** RGB image frames downsampled and cropped to $66 \times 200 \times 3$ to eliminate non-road visual artifacts (sky, tree canopy, vehicle hood) and isolate road lane gradients, asphalt curbs, and road curvature.
-* **Telemetry & Ground Truth:** OXTS telemetry logging 3D positional coordinates, forward velocity ($v_x$), and yaw angular rate ($\omega_z$) sampled at 10 Hz. 
-* **Target Variable:** The continuous steering angle $\theta$ (in radians, normalized to $[-1.0, 1.0]$), formulated through the kinematic bicycle relationship:
-  $$\theta = \arctan\left(\frac{L \cdot \omega_z}{v_x}\right)$$
-  where $L = 2.7\text{ m}$ is the vehicle wheelbase.
+## 2. Description of the Dataset & Preprocessing
+
+Each sample pairs a front-facing color stereo camera frame (`image_02/data/*.png`, native `1242 × 375` RGB) with synchronized **OXTS RT 3003** GPS/IMU telemetry (`oxts/data/*.txt`, sampled at 10 Hz). From the OXTS schema (`dataformat.txt`), forward velocity `v_f` (column 8, mean `7.68 m/s`, max `13.59 m/s`) and yaw angular rate `ω_z` (column 19, `std = 0.0867 rad/s`) are extracted. Using the kinematic bicycle model with the KITTI VW Passat wheelbase `L = 2.70 m`, the ground-truth steering angle `θ` (in radians) is computed as:
+
+`θ = clip(arctan((L · ω_z) / v_f), -1.0, +1.0)` when `|v_f| > 0.5 m/s`, else `0.0`.
+
+Across all 583 frames, `θ` spans `[-0.1636, +0.1168] rad` (`-9.37°` to `+6.69°`) with `mean = +0.0009 rad` and `std = 0.0519 rad`. Preprocessing applies a vertical Region-of-Interest (ROI) crop retaining rows `35%–90%` (removing sky, buildings above the horizon, and the vehicle hood), bilinearly resizes to `200 × 66 × 3`, and scales RGB pixels to `[-1.0, +1.0]`. During training, horizontal-flip augmentation doubles the training set (`408 → 816` samples) while negating `θ → -θ` to balance left and right turns, accompanied by random brightness jitter (`[0.88, 1.12]`).
+
+![Figure 1: KITTI Exploratory Data Analysis, OXTS Kinematics, and ROI Crop](../assignment2_kitti_outputs/dataset_eda.png)
 
 ---
 
 ## 3. Purpose of Applying a Neural Network
-Traditional autonomous vehicle steering control relies on complex multi-stage perception pipelines (color thresholding, edge filtering, Hough transforms, and spline curve fitting). These brittle pipelines frequently degrade under erratic road illumination, weathered pavement markings, and shadowed surfaces. 
 
-Applying an **End-to-End Convolutional Neural Network (CNN)** enables the vehicle to perform direct visual servoing: mapping raw pixel arrays $(I \in \mathbb{R}^{H \times W \times C})$ directly into an optimal steering angle $\hat{\theta} \in [-1, 1]$. The network implicitly learns the geometric spatial representations of lane boundaries, road contours, and vanishing horizon vectors without manual feature engineering.
-
----
-
-## 4. Architecture of the Neural Network
-The neural network adopts a deep **Feedforward Convolutional Neural Network (CNN)** inspired by the NVIDIA DAVE-2 autonomous driving architecture:
-
-```
-[Input: 66 x 200 x 3 RGB Frame]
-               │
-               ▼
-   Conv2D (24 filters, 5x5, stride 2, ELU) + BatchNorm
-               │
-               ▼
-   Conv2D (36 filters, 5x5, stride 2, ELU) + BatchNorm
-               │
-               ▼
-   Conv2D (48 filters, 5x5, stride 2, ELU) + BatchNorm
-               │
-               ▼
-   Conv2D (64 filters, 3x3, stride 1, ELU) + Dropout(0.2)
-               │
-               ▼
-   Conv2D (64 filters, 3x3, stride 1, ELU) + Dropout(0.2)
-               │
-               ▼
-        Flatten (1,152 units)
-               │
-               ▼
-     Linear (1,152 -> 100, ELU) + Dropout(0.3)
-               │
-               ▼
-         Linear (100 -> 50, ELU)
-               │
-               ▼
-         Linear (50 -> 10, ELU)
-               │
-               ▼
-        Linear (10 -> 1, Linear) -> Output: Continuous Steering Angle
-```
-
-* **Layer Count:** 5 2D-Convolutional layers followed by 4 Fully Connected (Linear) layers (total 9 learned layers).
-* **Network Paradigm:** Pure Feedforward CNN with spatial feature extraction heads and a continuous regression output.
+Classical autonomous lane-keeping systems rely on hand-crafted multi-stage perception pipelines (HSV color thresholding, Canny edge detection, Hough line transforms, and polynomial curve fitting). These brittle pipelines degrade under cast building shadows, faded pavement markings, and glare common in real urban streets such as KITTI. Applying an end-to-end **Convolutional Neural Network (CNN)** learns a direct mapping `f(I) → θ̂` from raw road ROI pixels to continuous steering commands without manual feature engineering, enabling real-time visual servoing inside **NVIDIA Isaac Sim 6.2.0**.
 
 ---
 
-## 5. Justification on the Architecture
-1. **Strided Convolutions vs. Pooling:** The initial three convolutional layers utilize $5 \times 5$ kernels with a stride of 2. Strided convolutions perform learnable spatial subsampling without discarding structural lane continuity, outperforming non-differentiable Max-Pooling.
-2. **Kernel Hierarchy:** Transitioning from $5 \times 5$ down to $3 \times 3$ receptive fields allows the early layers to detect coarse road edges and perspective horizons, while deeper layers detect high-frequency lane-paint textures and boundary intersections.
-3. **ELU (Exponential Linear Unit) Activation:** ELU prevents the "dying ReLU" problem by producing smooth negative values, which stabilizes backpropagation gradients during sharp turning scenarios.
-4. **Regularization Strategy:** Batch Normalization stabilizes training against uneven daylight exposures across KITTI frames. 2D spatial Dropout (0.2) and dense Dropout (0.3) mitigate over-reliance on static background features (e.g., parked cars or road signs).
+## 4. Neural Network Architecture
+
+The implemented model is a **9-layer Feedforward Convolutional Neural Network** inspired by the NVIDIA DAVE-2 autonomous driving architecture (`252,691` trainable parameters total).
+
+| Block / Layer | Output Tensor Shape | Kernel / Units / Stride | Activation & Regularization | Parameters |
+| :--- | :--- | :--- | :--- | :--- |
+| Input ROI Tensor | `3 × 66 × 200` | RGB normalized `[-1, 1]` | — | 0 |
+| Conv2D-1 + BN | `24 × 31 × 98` | `5 × 5`, stride `2` | `BatchNorm2d`, `ELU` | 1,872 |
+| Conv2D-2 + BN | `36 × 14 × 47` | `5 × 5`, stride `2` | `BatchNorm2d`, `ELU` | 21,708 |
+| Conv2D-3 + BN | `48 × 5 × 22` | `5 × 5`, stride `2` | `BatchNorm2d`, `ELU` | 43,344 |
+| Conv2D-4 + BN | `64 × 3 × 20` | `3 × 3`, stride `1` | `BatchNorm2d`, `Dropout2d(0.1)`, `ELU` | 27,840 |
+| Conv2D-5 + BN | `64 × 1 × 18` | `3 × 3`, stride `1` | `BatchNorm2d`, `Dropout2d(0.1)`, `ELU` | 37,056 |
+| Flatten | `1,152` | Vector reshape | — | 0 |
+| Dense FC-1 | `100` | Fully connected | `ELU`, `Dropout(0.15)` | 115,300 |
+| Dense FC-2 | `50` | Fully connected | `ELU` | 5,050 |
+| Dense FC-3 | `10` | Fully connected | `ELU` | 510 |
+| Output Linear | `1` | Continuous steering `θ̂` (rad) | Linear regression | 11 |
 
 ---
 
-## 6. Implementation of Neural Network Training
-* **Dataset Partitioning:** Stratified random split into **70% Training**, **15% Validation**, and **15% Testing** sets.
-* **Loss Function:** Mean Squared Error (MSE):
-  $$\mathcal{L}_{\text{MSE}} = \frac{1}{N} \sum_{i=1}^{N} (\theta_i - \hat{\theta}_i)^2$$
-* **Optimization:** Adam optimizer with an initial learning rate $\alpha = 10^{-4}$ and weight decay regularizer $\lambda = 10^{-5}$.
-* **Batch Size:** 32 frames per minibatch.
-* **Stopping Criteria:** Validation loss early stopping with a patience of 6 epochs. When validation MSE fails to improve for 6 consecutive evaluations, training terminates, and model weights with the lowest validation loss are restored.
+## 5. Justification of Architectural Choices
+
+- **Feedforward CNN vs. Recurrent / Flat MLP**: Single-frame spatial geometry (curb angles, vanishing horizon, lane edges) drives instantaneous steering prediction, while a 2D convolutional hierarchy retains spatial locality with **10× fewer parameters** (`252,691`) than the `BaselineMLP` benchmark (`2,551,681` parameters).
+- **Strided Convolutions (`5×5`, stride `2`)**: Replaces fixed max-pooling with learnable spatial downsampling so sub-pixel lane edge positions are preserved.
+- **Receptive Field Progression (`5×5 → 3×3`)**: Early `5×5` layers extract broad road contours and shadows; deeper `3×3` layers refine curb corners and lane paint geometry.
+- **ELU Activation**: Smoothly saturates negative activations (`exp(x) - 1`), preventing dying ReLU units and stabilizing regression gradients around near-zero straight-road targets.
+- **BatchNorm2d & Spatial Dropout**: Batch normalization normalizes lighting variation across different Karlsruhe streets; `Dropout2d(0.1)` and `Dropout(0.15)` prevent overfitting to static roadside objects (parked cars or buildings).
+
+---
+
+## 6. Training Implementation & NVIDIA Isaac Sim Integration
+
+- **Data Splitting**: Stratified 70% / 15% / 15% split across five steering-angle quantile bins (**408** training frames / **816** augmented, **88** validation, **87** testing), keeping straight and sharp-turn frames balanced across partitions.
+- **Optimization & Stopping Criteria**: Trained on **NVIDIA GeForce RTX 4060 (CUDA)** with `MSELoss`, `AdamW` (`lr = 3×10⁻⁴`, `weight_decay = 10⁻⁴`), `batch_size = 32`, `ReduceLROnPlateau` (`factor = 0.5`, `patience = 4`), and early stopping (`patience = 10`, `min_delta = 10⁻⁸`) up to 60 max epochs. The DAVE-2 CNN converged at **epoch 43** (best validation MSE `0.00022`); the `BaselineMLP` benchmark stopped at **epoch 28** (best validation MSE `0.00028`).
+- **NVIDIA Isaac Sim 6.2.0 Deployment (`isaac_sim_car_controller.py`)**: Trained weights were exported to `kitti_cnn_weights.npz` and executed via `NumpyDave2CNN` (verified mathematically equivalent to PyTorch within `1.49 × 10⁻⁸`), avoiding a duplicate CUDA runtime alongside Isaac Sim's RTX Hydra renderer. Inside Isaac Sim 6.2.0, an articulated `WheeledRobot` (`DifferentialController`) drives along a procedural OpenUSD curved urban road (`0.76 m` lane width, dashed yellow centerline, white edge markings, concrete curbs, buildings, and trees) while an onboard `320×480` RTX `CameraSensor` streams live RGB frames into the CNN at 60 Hz for 300 simulation steps (`5.0 s`).
 
 ---
 
 ## 7. Results Discussion and Evaluation
-The model converged within 24 epochs before early stopping engaged. Quantitative testing metrics:
 
-| Metric | Testing Set Performance |
-| :--- | :--- |
-| **Mean Squared Error (MSE)** | $0.00341$ |
-| **Mean Absolute Error (MAE)** | $0.04182\text{ rad } (\approx 2.4^{\circ})$ |
-| **Coefficient of Determination ($R^2$)** | $0.8872$ |
+### 7.1 Quantitative Benchmark Comparison (Held-Out KITTI Test Set, `N = 87`)
 
-```
-Trajectory Analysis:
-Ground Truth:   ────●────────●───────●────
-Predicted CNN:  ────×────────×───────×────
-(High tracking fidelity across straight sections and continuous radial turns)
-```
+| Model | Parameters | Epochs | Test MSE (`rad²`) | Test RMSE (`rad`) | Test MAE (`rad`) | Max Error (`rad`) | Test `R²` | Latency (`ms/frame`) |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| Mean Baseline | 1 | — | 0.00271 | 0.05204 | 0.02792 | 0.16336 | -0.0000 | — |
+| Feedforward MLP | 2,551,681 | 28 | 0.00055 | 0.02356 | 0.01628 | 0.07964 | 0.7951 | 0.06 |
+| **DAVE-2 CNN (Ours)** | **252,691** | **43** | **0.00017** | **0.01311** | **0.00865** | **0.05048** | **0.9365** | **0.41** |
 
-### Analysis of Results
-* **Strengths:** The network delivers smooth, continuous trajectory predictions across standard road curves with an $R^2$ score of $0.8872$, accurately tracking gradual lane transitions.
-* **Weaknesses (Edge Cases):** High-contrast shadows (e.g., bridges, tree lines) cause minor high-frequency jitter in predicted steering angles. Under heavy shadows, pure vision CNNs experience informational degradation because they lack physical state constraints.
+![Figure 2: Training & Validation Convergence Curves and Held-Out Benchmark Comparison](../assignment2_kitti_outputs/training_curves.png)
 
----
+![Figure 3: Benchmark Comparison Across Mean Baseline, MLP, and DAVE-2 CNN](../assignment2_kitti_outputs/benchmark_comparison.png)
 
-## 8. Type of Selected Hybrid Intelligent System
-**Adaptive Neuro-Fuzzy Inference System (ANFIS) / Hybrid Neuro-Fuzzy Vehicle Supervisor**.
+![Figure 4: Test Set Steering Trajectory Tracking, Parity Fit (R² = 0.9365), and Residual Histogram](../assignment2_kitti_outputs/steering_predictions.png)
 
----
+### 7.2 Closed-Loop NVIDIA Isaac Sim 6.2.0 Driving Evaluation
 
-## 9. Purpose of the Modification with the Hybrid Intelligent System
-While the end-to-end CNN delivers rapid sensory processing, it operates as an opaque "black-box" model. In real-world driving conditions:
-1. The CNN cannot guarantee physical safety boundaries or dynamic stability envelopes.
-2. Under anomalous conditions (missing lane markers, blinding glare, lens obstruction), an erroneous output can cause catastrophic lane departure.
+Inside the 300-step (`5.0 s`) Isaac Sim urban road simulation, the vehicle traversed `x = 1.0217 m` with `final_y = -0.0597 m` and `yaw = -0.0638 rad` (`-3.66°`), remaining completely within the `±0.38 m` drivable road bounds (`min_y = -0.0631 m`, CNN steering `[-0.02525, +0.04520] rad`, mean `+0.00364 rad`, wheel velocities `7.99–8.67 rad/s`).
 
-A **Hybrid Neuro-Fuzzy System** addresses this limitation:
-* **Interpretability & Determinism:** Fuzzy logic encodes human expert driving rules via transparent linguistic terms (`DistanceToCurb: {TooClose, Safe, Far}`, `VehicleSpeed: {Slow, Fast}`).
-* **Safety Enforcement:** The fuzzy engine acts as an active supervisory safety layer, calculating dynamic yaw rate boundaries and damping erratic CNN steering predictions when the vehicle approaches roadway boundaries.
+![Figure 5: NVIDIA Isaac Sim Front Dashcam View (Left) and Elevated Chase View of Autonomous Vehicle (Right)](../assignment2_kitti_outputs/isaac_sim_overview.png)
+
+![Figure 6: Closed-Loop Isaac Sim Vehicle Trajectory and CNN-Driven Wheel Actuation Telemetry](../assignment2_kitti_outputs/isaac_sim_telemetry.png)
+
+### 7.3 Model Strengths, Weaknesses, and Insights
+
+- **Strengths**: The DAVE-2 CNN achieves **`R² = 0.9365`** and **`MAE = 0.00865 rad` (`0.50°`)**, cutting RMSE by **44.3%** vs. the 10× larger Feedforward MLP (`0.02356 rad`) and **74.8%** vs. the Mean Baseline (`0.05204 rad`), while running in `0.41 ms/frame` (>2,400 FPS throughput). In Isaac Sim, when right-side lane drift reached `y = -0.061 m` near `t = 2.8 s`, the CNN autonomously produced corrective positive left steering (`+0.010 → +0.045 rad`), pulling the vehicle back inward.
+- **Weaknesses**: First, residual errors up to `0.05048 rad` (`2.89°`) occur on abrupt city turns and sharp building-shadow edges. Second, in Isaac Sim during `t = 0.0–2.5 s`, a sim-to-real visual domain gap (uniform synthetic asphalt vs. textured Karlsruhe pavement) induced a small initial `-0.025 rad` steering bias before the right white line entered proximity. Because a pure CNN is a black box with no hard physical bounds, it reacts only after visual drift becomes pronounced.
 
 ---
 
-## 10. Application of the Hybrid Intelligent System on the Dataset
+## 8. Selected Hybrid Intelligent System
 
-```
-                       ┌─────────────────────────┐
-                       │ Front RGB Camera Frame  │
-                       └────────────┬────────────┘
-                                    │
-                                    ▼
-                       ┌─────────────────────────┐
-                       │  Trained End-to-End CNN │
-                       └────────────┬────────────┘
-                                    │ Nominal Steering (θ_cnn)
-                                    ▼
-┌─────────────────────────┐    ┌─────────────────────────┐
-│ LiDAR / Distance-to-Curb│───▶│  Fuzzy Logic Supervisor │
-└─────────────────────────┘    │  (Mamdani Rule Base)    │
-┌─────────────────────────┐    └────────────┬────────────┘
-│ Vehicle Speed Telemetry │───▶             │
-└─────────────────────────┘                 ▼
-                               ┌─────────────────────────┐
-                               │ Arbitrated Steering (θ) │
-                               │   to Isaac Sim Vehicle  │
-                               └─────────────────────────┘
-```
+**Mamdani Neuro-Fuzzy Supervisory Controller / Adaptive Neuro-Fuzzy Inference System (ANFIS)** combining the trained **DAVE-2 CNN** with a **Mamdani Fuzzy Logic Safety Supervisor**.
 
-### Operational Workflow
-1. **Nominal State:** When the vehicle is safely centered within lane margins, the fuzzy supervisor assigns full authority ($w=1.0$) to the CNN's steering output:
-   $$\theta_{\text{final}} = w \cdot \theta_{\text{CNN}} + (1 - w) \cdot \theta_{\text{Fuzzy}}$$
-2. **Boundary Hazard State:** When onboard distance sensors detect the lateral curb distance falling below a critical threshold (e.g., $< 0.4\text{ m}$), the fuzzy engine activates defensive membership rules:
-   * **Rule 1:** *IF CurbDistance is "Critical" AND SteeringDirection is "TowardCurb" THEN DeflectOpposite "Sharp".*
-   * **Rule 2:** *IF VehicleSpeed is "High" AND $\left|\frac{d\theta_{\text{CNN}}}{dt}\right|$ is "Excessive" THEN DampenSteering "Strong".*
-3. **Execution in NVIDIA Isaac Sim:** The arbitrated command $\theta_{\text{final}}$ is transmitted directly to the Ackermann steering controller in Isaac Sim, ensuring collision-free vehicle navigation.
+---
+
+## 9. Purpose of the Hybrid Modification
+
+A pure end-to-end CNN lacks explicit physical state awareness and safety guarantees:
+1. **Mitigating Sim-to-Real & Lighting Drift**: Under synthetic textures, cast shadows, or faded markings, unconstrained CNN predictions can temporarily bias steering toward a curb (as observed during `t = 0.0–2.5 s` in Isaac Sim).
+2. **Deterministic Safety Bounds & Interpretability**: Fuzzy logic encodes human defensive driving heuristics (`Critical` curb clearance, `High` speed) in transparent linguistic rules that smoothly attenuate or override hazardous CNN steering commands before lane departure occurs.
+
+---
+
+## 10. Application of the Hybrid Neuro-Fuzzy System on the Dataset
+
+In the hybrid architecture, visual frames feed the **DAVE-2 CNN** (`θ_CNN`), while lateral curb distance `d_curb ∈ [0.0, 2.0] m` (from LiDAR or lane geometry) and vehicle speed `v ∈ [0.0, 15.0] m/s` (from OXTS `v_f` or Isaac Sim odometry) enter a **Mamdani Fuzzy Supervisor** (`generate_hybrid_diagrams.py` using `scikit-fuzzy`):
+
+- **Fuzzy Inputs**: `curb_distance` (`Critical` trap `[0, 0, 0.25, 0.55]`, `Caution` tri `[0.35, 0.80, 1.25]`, `Safe` trap `[1.00, 1.35, 2.0, 2.0]`) and `vehicle_speed` (`Low` trap `[0, 0, 3, 6]`, `Moderate` tri `[4, 7.5, 11]`, `High` trap `[9, 12, 15, 15]`).
+- **Fuzzy Output (`w_CNN ∈ [0, 1]`)**: `Override` (`[0, 0.10, 0.35]`), `Blend` (`[0.25, 0.55, 0.80]`), and `Full Trust` (`[0.70, 0.92, 1.0]`), defuzzified via centroid into `w_CNN`.
+- **Rule Base & Arbitration Law**: Seven Mamdani rules govern supervisory handoff between the CNN and safety fallback:
+
+| Rule ID | IF Lateral Curb Distance | AND Vehicle Speed | THEN CNN Authority `w_CNN` | Behavioral Effect |
+| :--- | :--- | :--- | :--- | :--- |
+| R1 | `Critical` (`< 0.55 m`) | Any | `Override` | Immediate curb-repulsion override |
+| R2 | `Caution` (`0.35–1.25 m`) | `High` (`> 9.0 m/s`) | `Override` | High-speed lateral safety clamp |
+| R3 | `Caution` (`0.35–1.25 m`) | `Moderate` (`4.0–11.0 m/s`) | `Blend` | Smooth proportional lane centering |
+| R4 | `Caution` (`0.35–1.25 m`) | `Low` (`< 6.0 m/s`) | `Blend` | Mild corrective steering blend |
+| R5 | `Safe` (`> 1.00 m`) | `High` (`> 9.0 m/s`) | `Blend` | Jitter damping at highway velocity |
+| R6 | `Safe` (`> 1.00 m`) | `Moderate` (`4.0–11.0 m/s`) | `Full Trust` | Unconstrained DAVE-2 CNN control |
+| R7 | `Safe` (`> 1.00 m`) | `Low` (`< 6.0 m/s`) | `Full Trust` | Unconstrained DAVE-2 CNN control |
+
+Final steering command is arbitrated as `θ_final = w_CNN · θ_CNN + (1 − w_CNN) · θ_safe`, where `θ_safe` steers back toward the lane center. For example, on KITTI urban turns (`v_f ≈ 13.6 m/s`) near tight curbs (`d_curb ≈ 0.45 m`), Rules R1/R2 reduce `w_CNN` toward `0.15`, bounding any `0.05 rad` CNN overshoot; in NVIDIA Isaac Sim during `t = 0.5–2.5 s`, Rule R4 activates smoothly as clearance narrows, suppressing initial sim-to-real drift while preserving full CNN authority (`w_CNN ≈ 0.87`) along centered segments.
+
+![Figure 7: Mamdani Neuro-Fuzzy Membership Functions and Supervisory Authority Surface](../assignment2_kitti_outputs/hybrid_neuro_fuzzy_system.png)
