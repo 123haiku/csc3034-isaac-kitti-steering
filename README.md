@@ -65,9 +65,9 @@ D:\isaac-sim\python.bat generate_hybrid_diagrams.py --out-dir assignment2_kitti_
 
 ### 4. Run Closed-Loop Simulation in NVIDIA Isaac Sim 6.2.0
 ```powershell
-D:\isaac-sim\python.bat isaac_sim_car_controller.py --headless --steps 300 --weights-npz assignment2_kitti_outputs/kitti_cnn_weights.npz --out-dir assignment2_kitti_outputs
+D:\isaac-sim\python.bat isaac_sim_car_controller.py --steps 300
 ```
-*(Omit `--headless` to watch the interactive 3D simulation viewport.)*
+*(Runs at default `--speed 0.60` m/s, `--infer-interval 3` (`20 Hz` CNN inference under `60 Hz` physics stepping), and `--steer-gain 2.5`; add `--headless --weights-npz assignment2_kitti_outputs/kitti_cnn_weights.npz --out-dir assignment2_kitti_outputs` for headless batch capture.)*
 
 ### 5. Export Formatted Word Report (`.docx`)
 ```powershell

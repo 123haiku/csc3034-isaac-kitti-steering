@@ -17,6 +17,9 @@ from isaacsim import SimulationApp
 parser = argparse.ArgumentParser(description="NVIDIA Isaac Sim Autonomous Vehicle CNN Controller")
 parser.add_argument("--headless", action="store_true", help="Run Isaac Sim without GUI window")
 parser.add_argument("--steps", type=int, default=300, help="Number of simulation steps to run")
+parser.add_argument("--speed", type=float, default=0.60, help="Forward vehicle speed in m/s")
+parser.add_argument("--infer-interval", type=int, default=3, help="Run CNN inference every N physics steps")
+parser.add_argument("--steer-gain", type=float, default=2.5, help="Angular velocity gain on CNN steering prediction")
 parser.add_argument("--weights-npz", default="assignment2_kitti_outputs/kitti_cnn_weights.npz", help="Portable CNN weights (.npz)")
 parser.add_argument("--out-dir", default="assignment2_kitti_outputs", help="Directory for captures & telemetry")
 args, _ = parser.parse_known_args()
@@ -305,21 +308,24 @@ def main():
     build_urban_road_scene(stage)
     car_trans_op, car_rot_op = build_visual_vehicle(stage)
 
+    init_yaw = road_heading_rad(0.0)
+    init_quat_wxyz = [math.cos(init_yaw * 0.5), 0.0, 0.0, math.sin(init_yaw * 0.5)]
     robot_usd = assets_root + "/Isaac/Robots_Multiphysics/NVIDIA/Jetbot/jetbot.usda"
     vehicle = WheeledRobot(
         paths="/World/AutonomousVehicle",
         wheel_dof_names=["left_wheel_joint", "right_wheel_joint"],
         usd_path=robot_usd,
         positions=[0.0, road_center_y(0.0), 0.05],
+        orientations=init_quat_wxyz,
     )
     controller = DifferentialController(wheel_radius=0.03, wheel_base=0.1125)
 
     # Wide-angle dashcam mounted on front bumper
-    cam_init_eye = (0.07, road_center_y(0.0), 0.13)
-    cam_init_tgt = (1.8, road_center_y(1.8), 0.04)
+    cam_init_eye = (0.16 * math.cos(init_yaw), road_center_y(0.0) + 0.16 * math.sin(init_yaw), 0.13)
+    cam_init_tgt = (1.8 * math.cos(init_yaw), road_center_y(0.0) + 1.8 * math.sin(init_yaw), 0.04)
     front_cam = RtxCamera(
         "/World/FrontBumperCamera",
-        tick_rate=60.0,
+        tick_rate=20.0,
         translations=np.array(cam_init_eye, dtype=np.float32),
         orientations=look_at_quat_wxyz(cam_init_eye, cam_init_tgt),
     )
@@ -339,6 +345,7 @@ def main():
 
     app_utils.play()
     app_utils.update_app(steps=12)
+    vehicle.set_dof_max_velocities([40.0, 40.0])
 
     chassis_prim = find_chassis_prim(stage, "/World/AutonomousVehicle")
     print(f"[INFO] Tracking chassis prim: {chassis_prim.GetPath()}", flush=True)
@@ -346,9 +353,14 @@ def main():
 
     telemetry_rows = []
     saved_front = False
-    forward_speed = 0.25
+    forward_speed = float(args.speed)
+    pred_steering = 0.0
 
-    print("[INFO] Running NVIDIA Isaac Sim closed-loop CNN driving simulation...", flush=True)
+    print(
+        f"[INFO] Running NVIDIA Isaac Sim closed-loop CNN driving simulation "
+        f"(speed={forward_speed:.2f} m/s, infer_interval={args.infer_interval})...",
+        flush=True,
+    )
     for step in range(args.steps):
         xform_cache.Clear()
         vx, vy, vz, yaw = get_chassis_pose(xform_cache, chassis_prim)
@@ -364,17 +376,17 @@ def main():
 
         simulation_app.update()
 
-        rgb_data, _ = front_sensor.get_data("rgb")
-        pred_steering = 0.0
-        if rgb_data is not None:
-            rgb_np = rgb_data.numpy()
-            inp = preprocess_frame(rgb_np)
-            pred_steering = cnn_model.predict(inp)
-            if step == 45 and not saved_front:
-                Image.fromarray(rgb_np[:, :, :3].astype(np.uint8)).save(out_dir / "isaac_sim_front_camera.png")
-                saved_front = True
+        if step % max(1, args.infer_interval) == 0:
+            rgb_data, _ = front_sensor.get_data("rgb")
+            if rgb_data is not None:
+                rgb_np = rgb_data.numpy()
+                inp = preprocess_frame(rgb_np)
+                pred_steering = cnn_model.predict(inp)
+                if step >= 45 and not saved_front:
+                    Image.fromarray(rgb_np[:, :, :3].astype(np.uint8)).save(out_dir / "isaac_sim_front_camera.png")
+                    saved_front = True
 
-        steering_cmd = float(np.clip(pred_steering * 4.0, -0.35, 0.35))
+        steering_cmd = float(np.clip(pred_steering * float(args.steer_gain), -0.50, 0.50))
         wheel_cmds = controller.forward([forward_speed, steering_cmd])
         vehicle.apply_wheel_actions(wheel_cmds)
 
@@ -399,6 +411,8 @@ def main():
                 f"CNN Steering={pred_steering:+.5f} rad | Wheels=({w_vals[0]:.2f}, {w_vals[1]:.2f})",
                 flush=True,
             )
+
+    vehicle.apply_wheel_actions(controller.forward([0.0, 0.0]))
 
     # Capture elevated chase overview screenshot showing autonomous vehicle on the road
     xform_cache.Clear()
