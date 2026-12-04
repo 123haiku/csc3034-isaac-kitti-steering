@@ -65,9 +65,9 @@ D:\isaac-sim\python.bat generate_hybrid_diagrams.py --out-dir assignment2_kitti_
 
 ### 4. Run Closed-Loop Simulation in NVIDIA Isaac Sim 6.2.0
 ```powershell
-D:\isaac-sim\python.bat isaac_sim_car_controller.py --steps 600
+D:\isaac-sim\python.bat isaac_sim_car_controller.py --steps 1800
 ```
-*(Runs default `--mode hybrid` (DAVE-2 CNN + live Mamdani Fuzzy Supervisor), `--speed 0.60` m/s, `--infer-interval 3` (`20 Hz` CNN inference under `60 Hz` physics stepping), and `--steer-gain 2.5`; pass `--steps 3000` for an extended multi-curve drive, `--mode cnn` for pure-CNN ablation, or `--headless --weights-npz assignment2_kitti_outputs/kitti_cnn_weights.npz --out-dir assignment2_kitti_outputs` for headless batch capture.)*
+*(Runs the full `30.0 s` course (`max 1800` steps) with default `--mode hybrid` (DAVE-2 CNN + live Mamdani Fuzzy Supervisor), `--speed 0.60` m/s, `--infer-interval 3` (`20 Hz` CNN inference under `60 Hz` physics stepping), `--steer-gain 2.5`, and automatic GUI chase camera (`--no-follow-cam` to disable). Add `--out-dir test_run` to keep report plots untouched, `--mode cnn` for pure-CNN ablation, or `--headless` for batch capture.)*
 
 ### 5. Export Formatted Word Report (`.docx`)
 ```powershell
