@@ -50,27 +50,110 @@ def _add_page_number_footer(section):
         p._p.append(fld_begin)
 
 
-def _add_formatted_runs(p, text: str, base_size: float = 10.0):
-    tokens = re.split(r"(\*\*[^*]+\*\*|`[^`]+`|\*[^*\s][^*]*\*)", text)
-    for tok in tokens:
-        if not tok:
+def _find_closing_marker(text: str, start: int, marker: str) -> int:
+    """Finds the matching closing '**' or single '*' outside inline code spans."""
+    i = start
+    n = len(text)
+    in_code = False
+    while i < n:
+        ch = text[i]
+        if ch == "`":
+            in_code = not in_code
+            i += 1
             continue
-        if tok.startswith("**") and tok.endswith("**"):
-            r = p.add_run(tok[2:-2])
+        if not in_code:
+            if marker == "**":
+                if text.startswith("**", i):
+                    return i
+            else:
+                if text.startswith("**", i):
+                    i += 2
+                    continue
+                if ch == "*" and i > start and not text[i - 1].isspace():
+                    return i
+        i += 1
+    return -1
+
+
+def _add_formatted_runs(
+    p,
+    text: str,
+    base_size: float = 10.0,
+    bold: bool = False,
+    italic: bool = False,
+    color: RGBColor | None = None,
+    code_color: RGBColor | None = None,
+):
+    """Recursively parses inline Markdown (**bold**, *italic*, `code`) into Word runs."""
+    i = 0
+    n = len(text)
+    buf: list[str] = []
+
+    def flush():
+        if not buf:
+            return
+        r = p.add_run("".join(buf))
+        r.font.size = Pt(base_size)
+        if bold:
             r.font.bold = True
-            r.font.size = Pt(base_size)
-        elif tok.startswith("`") and tok.endswith("`"):
-            r = p.add_run(tok[1:-1])
-            r.font.name = "Consolas"
-            r.font.size = Pt(base_size - 0.8)
-            r.font.color.rgb = RGBColor(0x0F, 0x4C, 0x81)
-        elif tok.startswith("*") and tok.endswith("*") and len(tok) > 2:
-            r = p.add_run(tok[1:-1])
+        if italic:
             r.font.italic = True
-            r.font.size = Pt(base_size)
-        else:
-            r = p.add_run(tok)
-            r.font.size = Pt(base_size)
+        if color is not None:
+            r.font.color.rgb = color
+        buf.clear()
+
+    while i < n:
+        if text[i] == "`":
+            end = text.find("`", i + 1)
+            if end != -1:
+                flush()
+                r = p.add_run(text[i + 1 : end])
+                r.font.name = "Consolas"
+                r.font.size = Pt(base_size - 0.8)
+                if bold:
+                    r.font.bold = True
+                if italic:
+                    r.font.italic = True
+                r.font.color.rgb = code_color if code_color is not None else RGBColor(0x0F, 0x4C, 0x81)
+                i = end + 1
+                continue
+
+        if text.startswith("**", i):
+            end = _find_closing_marker(text, i + 2, "**")
+            if end != -1:
+                flush()
+                _add_formatted_runs(
+                    p,
+                    text[i + 2 : end],
+                    base_size=base_size,
+                    bold=True,
+                    italic=italic,
+                    color=color,
+                    code_color=code_color,
+                )
+                i = end + 2
+                continue
+
+        if text[i] == "*" and i + 1 < n and text[i + 1] != "*" and not text[i + 1].isspace():
+            end = _find_closing_marker(text, i + 1, "*")
+            if end != -1:
+                flush()
+                _add_formatted_runs(
+                    p,
+                    text[i + 1 : end],
+                    base_size=base_size,
+                    bold=bold,
+                    italic=True,
+                    color=color,
+                    code_color=code_color,
+                )
+                i = end + 1
+                continue
+
+        buf.append(text[i])
+        i += 1
+
+    flush()
 
 
 def _commit_table(doc: docx.Document, rows: list[list[str]]):
@@ -158,15 +241,43 @@ def create_report_docx():
     normal.font.size = Pt(10.0)
     normal.font.color.rgb = RGBColor(0x1E, 0x29, 0x3B)
 
+    lines = REPORT_MD.read_text(encoding="utf-8").splitlines()
+
+    # Parse cover header metadata dynamically from Markdown (with safe defaults)
+    title_text = (
+        "End-to-End Autonomous Vehicle Steering Angle Prediction Using a Convolutional Neural Network "
+        "on the KITTI Benchmark in NVIDIA Isaac Sim with Hybrid Neuro-Fuzzy Supervision"
+    )
+    course_text = "CSC3034 Computational Intelligence — Assignment 2 (2026 September Semester)"
+    institution_text = "Sunway University"
+    authors = [
+        ("Yeoh Choon Hern", "23100795"),
+        ("Pang Wei Sheng", "24035115"),
+        ("Roshan A/L Sivakumar", "23028285"),
+        ("Dinesswar A/L Sathasivam", "23096910"),
+    ]
+    repo_url = ""
+    for ln in lines[:15]:
+        s = ln.strip()
+        if s.startswith("# "):
+            title_text = s[2:].strip()
+        elif s.startswith("**Course**:"):
+            course_text = s.split(":", 1)[1].strip()
+        elif s.startswith("**Institution**:"):
+            institution_text = s.split(":", 1)[1].split("|")[0].strip()
+        elif s.startswith("**Group Members**:"):
+            parsed = re.findall(r"([^·(]+?)\s*\((\d+)\)", s.split(":", 1)[1])
+            if parsed:
+                authors = [(n.strip(), sid.strip()) for n, sid in parsed]
+        elif s.startswith("**Repository**:"):
+            repo_url = s.split(":", 1)[1].strip()
+
     # Header Title Block
     title_p = doc.add_paragraph()
     title_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
     title_p.paragraph_format.space_before = Pt(0)
     title_p.paragraph_format.space_after = Pt(4)
-    title_r = title_p.add_run(
-        "End-to-End Autonomous Vehicle Steering Angle Prediction Using a Convolutional Neural Network "
-        "on the KITTI Benchmark in NVIDIA Isaac Sim with Hybrid Neuro-Fuzzy Supervision"
-    )
+    title_r = title_p.add_run(title_text)
     title_r.font.size = Pt(14.5)
     title_r.font.bold = True
     title_r.font.color.rgb = RGBColor(0x0F, 0x17, 0x2A)
@@ -174,20 +285,12 @@ def create_report_docx():
     sub_p = doc.add_paragraph()
     sub_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
     sub_p.paragraph_format.space_after = Pt(6)
-    sub_r = sub_p.add_run(
-        "CSC3034 Computational Intelligence — Assignment 2 (2026 September Semester) | Sunway University"
-    )
+    sub_r = sub_p.add_run(f"{course_text} | {institution_text}")
     sub_r.font.size = Pt(10)
     sub_r.font.bold = True
     sub_r.font.color.rgb = RGBColor(0x03, 0x69, 0xA1)
 
-    authors = [
-        ("Yeoh Choon Hern", "23100795"),
-        ("Pang Wei Sheng", "24035115"),
-        ("Roshan A/L Sivakumar", "23028285"),
-        ("Dinesswar A/L Sathasivam", "23096910"),
-    ]
-    auth_tbl = doc.add_table(rows=1, cols=4)
+    auth_tbl = doc.add_table(rows=1, cols=len(authors))
     auth_tbl.style = "Table Grid"
     auth_tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
     for idx, (name, sid) in enumerate(authors):
@@ -204,13 +307,6 @@ def create_report_docx():
         r2.font.size = Pt(8.0)
         r2.font.color.rgb = RGBColor(0x47, 0x55, 0x69)
 
-    lines = REPORT_MD.read_text(encoding="utf-8").splitlines()
-    repo_url = ""
-    for ln in lines[:15]:
-        s = ln.strip()
-        if s.startswith("**Repository**:"):
-            repo_url = s.split(":", 1)[1].strip()
-            break
     if repo_url:
         repo_p = doc.add_paragraph()
         repo_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
@@ -272,10 +368,8 @@ def create_report_docx():
             h.paragraph_format.space_before = Pt(8)
             h.paragraph_format.space_after = Pt(2)
             h.paragraph_format.keep_with_next = True
-            r = h.add_run(stripped[3:].strip())
-            r.font.size = Pt(11.5)
-            r.font.bold = True
-            r.font.color.rgb = RGBColor(0x0F, 0x17, 0x2A)
+            h_color = RGBColor(0x0F, 0x17, 0x2A)
+            _add_formatted_runs(h, stripped[3:].strip(), base_size=11.5, bold=True, color=h_color, code_color=h_color)
             continue
 
         if stripped.startswith("### "):
@@ -283,10 +377,8 @@ def create_report_docx():
             h.paragraph_format.space_before = Pt(5)
             h.paragraph_format.space_after = Pt(2)
             h.paragraph_format.keep_with_next = True
-            r = h.add_run(stripped[4:].strip())
-            r.font.size = Pt(10.5)
-            r.font.bold = True
-            r.font.color.rgb = RGBColor(0x03, 0x69, 0xA1)
+            h_color = RGBColor(0x03, 0x69, 0xA1)
+            _add_formatted_runs(h, stripped[4:].strip(), base_size=10.5, bold=True, color=h_color, code_color=h_color)
             continue
 
         img_match = re.match(r"^!\[([^\]]+)\]\(([^)]+)\)$", stripped)

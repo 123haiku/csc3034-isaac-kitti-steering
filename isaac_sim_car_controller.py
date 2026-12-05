@@ -430,7 +430,7 @@ def main():
     run_steps = min(max(1, int(args.steps)), 1800)
     if int(args.steps) > 1800:
         print(f"[INFO] Clamping --steps {args.steps} to max course limit 1800.", flush=True)
-    road_end_x = float(min(26.0, max(21.5, math.ceil((run_steps / 60.0) * float(args.speed) + 4.5))))
+    road_end_x = float(max(21.5, math.ceil((run_steps / 60.0) * float(args.speed) + 4.5)))
     build_urban_road_scene(stage, road_end_x=road_end_x)
     car_trans_op, car_rot_op = build_visual_vehicle(stage)
 

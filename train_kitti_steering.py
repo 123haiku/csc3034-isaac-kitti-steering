@@ -18,7 +18,11 @@ from pathlib import Path
 # Allow seamless execution under NVIDIA Isaac Sim's python.bat / python.sh on Windows/Linux
 _ISAAC_ROOT = Path(os.environ.get("ISAAC_SIM_PATH", r"D:\isaac-sim"))
 _ISAAC_ML_BUNDLE = _ISAAC_ROOT / "extsDeprecated" / "omni.isaac.ml_archive" / "pip_prebundle"
-if _ISAAC_ML_BUNDLE.exists() and str(_ISAAC_ML_BUNDLE) not in sys.path:
+try:
+    _IN_ISAAC_PYTHON = Path(sys.executable).resolve().is_relative_to(_ISAAC_ROOT.resolve())
+except Exception:
+    _IN_ISAAC_PYTHON = False
+if _IN_ISAAC_PYTHON and _ISAAC_ML_BUNDLE.exists() and str(_ISAAC_ML_BUNDLE) not in sys.path:
     sys.path.insert(0, str(_ISAAC_ML_BUNDLE))
 
 import matplotlib
@@ -112,7 +116,9 @@ def stratified_split(records: list[dict], train_ratio=0.70, val_ratio=0.15):
         rng.shuffle(idxs)
         n_total = len(idxs)
         n_train = max(1, int(round(n_total * train_ratio)))
-        n_val = max(1, int(round(n_total * val_ratio)))
+        n_val = max(1, int(round(n_total * val_ratio))) if n_total >= 3 else 0
+        if n_total >= 2 and n_train + n_val >= n_total:
+            n_val = max(0, n_total - n_train - 1)
         train_idx.extend(idxs[:n_train].tolist())
         val_idx.extend(idxs[n_train : n_train + n_val].tolist())
         test_idx.extend(idxs[n_train + n_val :].tolist())

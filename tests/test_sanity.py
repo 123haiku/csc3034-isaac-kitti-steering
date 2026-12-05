@@ -53,7 +53,7 @@ def test_numpy_pytorch_parity_if_torch_available():
     try:
         from train_kitti_steering import NvidiaEndToEndCNN, _load_state_dict_safe
         import torch
-    except ImportError:
+    except (ImportError, OSError):
         print("[SKIP] PyTorch not available in current interpreter; skipping parity check.")
         return
 
@@ -81,7 +81,7 @@ def test_numpy_pytorch_parity_if_torch_available():
 def test_parse_kitti_oxts_and_temporal_block_split():
     try:
         from train_kitti_steering import parse_kitti_oxts, temporal_block_split
-    except ImportError:
+    except (ImportError, OSError):
         print("[SKIP] PyTorch/train_kitti_steering unavailable; skipping split test.")
         return
 

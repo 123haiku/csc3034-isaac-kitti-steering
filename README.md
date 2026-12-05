@@ -33,7 +33,7 @@ This repository contains the complete implementation, benchmark evaluation, NVID
 .
 ├── download_kitti.py                # Downloads & extracts 6 real KITTI raw drives (583 frames)
 ├── train_kitti_steering.py          # Trains DAVE-2 CNN + MLP benchmark, exports weights & plots
-├── cnn_numpy_inference.py           # Portable NumPy CNN runner (1.49e-08 parity with PyTorch)
+├── cnn_numpy_inference.py           # Portable NumPy CNN runner (4.47e-08 parity with PyTorch)
 ├── isaac_sim_car_controller.py      # NVIDIA Isaac Sim 6.2.0 closed-loop RTX camera controller
 ├── generate_hybrid_diagrams.py      # Generates Mamdani fuzzy membership & arbitration surface plots
 ├── export_report_docx.py            # Exports docs/assignment2_report.md to formatted Word (.docx)
@@ -59,17 +59,17 @@ python download_kitti.py --out kitti_data
 ### 2. Train & Benchmark DAVE-2 CNN and Feedforward MLP
 Using NVIDIA Isaac Sim's bundled Python (includes PyTorch CUDA) or a standard PyTorch environment (`pip install -r requirements.txt`):
 ```powershell
-D:\isaac-sim\python.bat train_kitti_steering.py --kitti-dir kitti_data --out-dir assignment2_kitti_outputs
+YOUR_PATH_TO_ISAAC_SIM\python.bat train_kitti_steering.py --kitti-dir kitti_data --out-dir assignment2_kitti_outputs
 ```
 
 ### 3. Generate Hybrid Neuro-Fuzzy Diagrams
 ```powershell
-D:\isaac-sim\python.bat generate_hybrid_diagrams.py --out-dir assignment2_kitti_outputs
+YOUR_PATH_TO_ISAAC_SIM\python.bat generate_hybrid_diagrams.py --out-dir assignment2_kitti_outputs
 ```
 
 ### 4. Run Closed-Loop Simulation in NVIDIA Isaac Sim 6.2.0
 ```powershell
-D:\isaac-sim\python.bat isaac_sim_car_controller.py --steps 1800
+YOUR_PATH_TO_ISAAC_SIM\python.bat isaac_sim_car_controller.py --steps 1800
 ```
 *(Runs the full `30.0 s` course (`max 1800` steps) with default `--mode hybrid` (DAVE-2 CNN + live Mamdani Fuzzy Supervisor), `--speed 0.60` m/s, `--infer-interval 3` (`20 Hz` CNN inference under `60 Hz` physics stepping), `--steer-gain 2.5`, and automatic GUI chase camera (`--no-follow-cam` to disable). Add `--out-dir test_run` to keep report plots untouched, `--mode cnn` for pure-CNN ablation, or `--headless` for batch capture.)*
 
