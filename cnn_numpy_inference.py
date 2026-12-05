@@ -15,6 +15,7 @@ def _elu(x: np.ndarray) -> np.ndarray:
 
 def _conv2d_valid(x: np.ndarray, weight: np.ndarray, bias: np.ndarray, stride: int) -> np.ndarray:
     """
+    Valid (no-padding) 2D convolution implemented via im2col matrix multiplication.
     x: (1, C_in, H, W)
     weight: (C_out, C_in, kH, kW)
     """
@@ -23,11 +24,11 @@ def _conv2d_valid(x: np.ndarray, weight: np.ndarray, bias: np.ndarray, stride: i
     out_h = (h - kh) // stride + 1
     out_w = (w - kw) // stride + 1
 
-    # im2col via numpy sliding_window_view
+    # Extract strided local patches without copying via sliding_window_view (im2col)
     windows = np.lib.stride_tricks.sliding_window_view(x[0], (kh, kw), axis=(1, 2))
     # windows shape: (C_in, H-kh+1, W-kw+1, kH, kW)
     windows = windows[:, ::stride, ::stride, :, :]
-    # reshape to (out_h * out_w, C_in * kH * kW)
+    # Flatten each patch into a row: (out_h * out_w, C_in * kH * kW)
     cols = windows.transpose(1, 2, 0, 3, 4).reshape(out_h * out_w, c_in * kh * kw)
     w_mat = weight.reshape(c_out, c_in * kh * kw).T
     out = cols @ w_mat + bias
@@ -42,6 +43,7 @@ def _batchnorm2d(
     var: np.ndarray,
     eps: float = 1e-5,
 ) -> np.ndarray:
+    """Inference-mode 2D batch normalization using frozen running statistics."""
     scale = gamma / np.sqrt(var + eps)
     shift = beta - mean * scale
     return x * scale.reshape(1, -1, 1, 1) + shift.reshape(1, -1, 1, 1)
@@ -50,7 +52,10 @@ def _batchnorm2d(
 class NumpyDave2CNN:
     """Exact forward pass matching NvidiaEndToEndCNN in eval mode."""
 
+    # Layer indices match nn.Sequential ordering in train_kitti_steering.NvidiaEndToEndCNN:
+    # (conv_idx, batchnorm_idx, stride); Dropout2d layers are identity in eval mode
     _CONV_BN_PAIRS = [(0, 1, 2), (3, 4, 2), (6, 7, 2), (9, 10, 1), (13, 14, 1)]
+    # (linear_idx, apply_elu); final regression layer (idx 7) is linear
     _FC_LAYERS = [(0, True), (3, True), (5, True), (7, False)]
 
     def __init__(self, npz_path: str):

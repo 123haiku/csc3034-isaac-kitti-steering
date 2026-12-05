@@ -38,22 +38,30 @@ def membership_authority(w: np.ndarray):
 
 
 def mamdani_authority(curb_val: float, speed_val: float, w_univ: np.ndarray, w_mfs: dict) -> float:
+    """Evaluates the 7-rule Mamdani fuzzy inference system and returns centroid-defuzzified w_CNN in [0, 1]."""
+    # Step 1: Fuzzify crisp lateral curb clearance (m) and vehicle speed (m/s)
     d_mfs = membership_curb(np.array([curb_val]))
     v_mfs = membership_speed(np.array([speed_val]))
 
     d_crit, d_caut, d_safe = d_mfs["critical"][0], d_mfs["caution"][0], d_mfs["safe"][0]
     v_low, v_mod, v_high = v_mfs["low"][0], v_mfs["moderate"][0], v_mfs["high"][0]
 
+    # Step 2: Evaluate Mamdani rule base (min = AND, max = OR)
+    # R1: Critical curb -> Override | R2: Caution & High speed -> Override
     r_override = max(d_crit, min(d_caut, v_high))
+    # R3: Caution & Moderate | R4: Caution & Low | R5: Safe & High -> Blend
     r_blend = max(min(d_caut, v_mod), min(d_caut, v_low), min(d_safe, v_high))
+    # R6: Safe & Moderate | R7: Safe & Low -> Full Trust in DAVE-2 CNN
     r_full = max(min(d_safe, v_mod), min(d_safe, v_low))
 
+    # Step 3: Implication (clipping) & aggregation across all output membership functions
     agg = np.fmax(
         np.fmin(r_override, w_mfs["override"]),
         np.fmax(np.fmin(r_blend, w_mfs["blend"]), np.fmin(r_full, w_mfs["full_trust"])),
     )
     if np.sum(agg) < 1e-9:
         return 0.5
+    # Step 4: Centroid defuzzification to continuous CNN authority weight w_CNN
     return float(fuzz.defuzz(w_univ, agg, "centroid"))
 
 

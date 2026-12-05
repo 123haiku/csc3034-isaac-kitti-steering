@@ -20,14 +20,17 @@ DEFAULT_DRIVES = [
 
 
 def _extract_kitti_zip(zip_path: Path, output_dir: Path) -> int:
+    """Selectively extracts only RGB camera frames (image_02) and OXTS telemetry, guarding against zip-slip."""
     extracted_imgs = 0
     out_root = output_dir.resolve()
     with zipfile.ZipFile(zip_path, "r") as zf:
         for member in zf.namelist():
+            # Skip LiDAR point clouds and grayscale cameras to keep disk footprint small
             is_img = "/image_02/data/" in member and member.endswith(".png")
             is_oxts = "/oxts/" in member and (member.endswith(".txt") or member.endswith("dataformat.txt"))
             if not (is_img or is_oxts):
                 continue
+            # Prevent path-traversal (zip-slip) attacks outside output_dir
             dest = (out_root / member).resolve()
             if not dest.is_relative_to(out_root):
                 raise ValueError(f"Unsafe zip member path detected: {member}")

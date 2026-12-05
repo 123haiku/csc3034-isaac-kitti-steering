@@ -28,6 +28,7 @@ parser.add_argument("--weights-npz", default=str(REPO_ROOT / "assignment2_kitti_
 parser.add_argument("--out-dir", default=str(REPO_ROOT / "assignment2_kitti_outputs"), help="Directory for captures & telemetry")
 args, _ = parser.parse_known_args()
 
+# SimulationApp must be instantiated before importing any omni.* / pxr / isaacsim.* modules
 simulation_app = SimulationApp({
     "headless": args.headless,
     "width": 640,
@@ -543,19 +544,24 @@ def main():
                     Image.fromarray(rgb_np[:, :, :3].astype(np.uint8)).save(out_dir / "isaac_sim_front_camera.png")
                     saved_front = True
 
+        # Compute signed cross-track error (m) and wrapped heading error (rad) against road centerline
         road_yaw = road_heading_rad(vx)
         lat_err = (vy - road_center_y(vx)) * math.cos(road_yaw)
         yaw_err = math.atan2(math.sin(road_yaw - yaw), math.cos(road_yaw - yaw))
+        # Convert DAVE-2 CNN steering angle prediction (rad) into bounded yaw-rate command (rad/s)
         omega_cnn = float(np.clip(pred_steering * float(args.steer_gain), -0.50, 0.50))
 
         if args.mode == "hybrid":
+            # Map scaled Jetbot curb clearance and cruise speed onto the full-scale Mamdani fuzzy universes
             curb_clearance_sim = max(0.0, road_half_w - abs(lat_err))
             d_full = float(np.clip(curb_clearance_sim * geom_scale, 0.0, 2.0))
             v_full = float(np.clip(forward_speed * geom_scale, 0.0, 15.0))
             w_cnn = mamdani_authority(d_full, v_full, w_univ, w_mfs)
+            # Analytical PD lane-centering fallback blended smoothly via Mamdani authority weight w_CNN
             omega_safe = float(np.clip(2.2 * yaw_err - 4.0 * lat_err, -1.2, 1.2))
             steering_cmd = float(np.clip(w_cnn * omega_cnn + (1.0 - w_cnn) * omega_safe, -1.2, 1.2))
         else:
+            # Pure-CNN ablation mode (no fuzzy safety supervision)
             w_cnn = 1.0
             steering_cmd = omega_cnn
 

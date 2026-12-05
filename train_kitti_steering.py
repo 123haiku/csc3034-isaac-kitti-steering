@@ -191,12 +191,15 @@ class KittiRoadDataset(Dataset):
         else:
             img_u8, angle = self.samples[idx]
 
+        # Mirror image horizontally and negate steering angle to balance left/right turn distribution
         if flip:
             img_u8 = np.ascontiguousarray(img_u8[:, ::-1, :])
             angle = -angle
 
+        # Normalize RGB pixels from [0, 255] to [-1.0, +1.0] for zero-centered CNN inputs
         arr = (img_u8.astype(np.float32) / 127.5) - 1.0
         if self.augment:
+            # Mild photometric jitter simulates shadow/glare shifts across Karlsruhe urban drives
             brightness = float(self.rng.uniform(0.88, 1.12))
             arr = np.clip((arr + 1.0) * brightness - 1.0, -1.0, 1.0)
 
@@ -213,7 +216,9 @@ class NvidiaEndToEndCNN(nn.Module):
 
     def __init__(self):
         super().__init__()
+        # 5-layer convolutional feature extractor: (3, 66, 200) -> (64, 1, 18) = 1,152 features
         self.conv_layers = nn.Sequential(
+            # Strided 5x5 convolutions replace max-pooling to preserve sub-pixel lane edge geometry
             nn.Conv2d(3, 24, kernel_size=5, stride=2),
             nn.BatchNorm2d(24),
             nn.ELU(),
@@ -226,6 +231,7 @@ class NvidiaEndToEndCNN(nn.Module):
             nn.BatchNorm2d(48),
             nn.ELU(),
 
+            # 3x3 refinement layers with spatial dropout to resist overfitting to roadside clutter
             nn.Conv2d(48, 64, kernel_size=3, stride=1),
             nn.BatchNorm2d(64),
             nn.Dropout2d(0.1),
@@ -236,6 +242,7 @@ class NvidiaEndToEndCNN(nn.Module):
             nn.Dropout2d(0.1),
             nn.ELU(),
         )
+        # 4-layer regression head mapping 1,152 spatial features to a scalar steering angle (rad)
         self.fc_layers = nn.Sequential(
             nn.Linear(64 * 1 * 18, 100),
             nn.ELU(),
