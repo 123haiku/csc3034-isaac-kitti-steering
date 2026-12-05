@@ -3,7 +3,6 @@
 **Course**: CSC3034 Computational Intelligence — Assignment 2 (2026 September Semester)  
 **Institution**: Sunway University | School of Engineering and Technology  
 **Group Members**: Yeoh Choon Hern (23100795) · Pang Wei Sheng (24035115) · Roshan A/L Sivakumar (23028285) · Dinesswar A/L Sathasivam (23096910)  
-**Repository**: https://github.com/123haiku/csc3034-isaac-kitti-steering  
 
 ---
 
