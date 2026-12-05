@@ -50,14 +50,33 @@ def _batchnorm2d(
 class NumpyDave2CNN:
     """Exact forward pass matching NvidiaEndToEndCNN in eval mode."""
 
+    _CONV_BN_PAIRS = [(0, 1, 2), (3, 4, 2), (6, 7, 2), (9, 10, 1), (13, 14, 1)]
+    _FC_LAYERS = [(0, True), (3, True), (5, True), (7, False)]
+
     def __init__(self, npz_path: str):
-        self.w = np.load(npz_path)
+        with np.load(npz_path) as data:
+            self.w = {k: np.array(data[k], dtype=np.float32) for k in data.files}
+        required_keys = []
+        for c_idx, bn_idx, _ in self._CONV_BN_PAIRS:
+            required_keys.extend([
+                f"conv_layers.{c_idx}.weight",
+                f"conv_layers.{c_idx}.bias",
+                f"conv_layers.{bn_idx}.weight",
+                f"conv_layers.{bn_idx}.bias",
+                f"conv_layers.{bn_idx}.running_mean",
+                f"conv_layers.{bn_idx}.running_var",
+            ])
+        for idx, _ in self._FC_LAYERS:
+            required_keys.extend([f"fc_layers.{idx}.weight", f"fc_layers.{idx}.bias"])
+        missing = [k for k in required_keys if k not in self.w]
+        if missing:
+            raise KeyError(f"Missing expected DAVE-2 CNN weight keys in '{npz_path}': {missing[:5]}")
 
     def predict(self, x: np.ndarray) -> float:
-        # Conv blocks: indices 0, 3, 6, 9, 13 in Sequential (BatchNorm at 1, 4, 7, 10, 14)
-        conv_bn_pairs = [(0, 1, 2), (3, 4, 2), (6, 7, 2), (9, 10, 1), (13, 14, 1)]
+        if x.ndim != 4 or x.shape != (1, 3, 66, 200):
+            raise ValueError(f"Expected input tensor shape (1, 3, 66, 200), got {x.shape}")
         cur = x.astype(np.float32)
-        for c_idx, bn_idx, stride in conv_bn_pairs:
+        for c_idx, bn_idx, stride in self._CONV_BN_PAIRS:
             cur = _conv2d_valid(
                 cur,
                 self.w[f"conv_layers.{c_idx}.weight"],
@@ -74,8 +93,7 @@ class NumpyDave2CNN:
             cur = _elu(cur)
 
         cur = cur.reshape(1, -1)
-        # Linear layers: indices 0, 3, 5, 7 in fc_layers
-        for idx, use_elu in [(0, True), (3, True), (5, True), (7, False)]:
+        for idx, use_elu in self._FC_LAYERS:
             cur = cur @ self.w[f"fc_layers.{idx}.weight"].T + self.w[f"fc_layers.{idx}.bias"]
             if use_elu:
                 cur = _elu(cur)

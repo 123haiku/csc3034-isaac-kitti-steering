@@ -9,9 +9,6 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-import matplotlib
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
 import numpy as np
 import skfuzzy as fuzz
 
@@ -61,6 +58,10 @@ def mamdani_authority(curb_val: float, speed_val: float, w_univ: np.ndarray, w_m
 
 
 def generate_plots(out_dir: Path):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
     out_dir.mkdir(parents=True, exist_ok=True)
     d_univ = np.linspace(0.0, 2.0, 201)
     v_univ = np.linspace(0.0, 15.0, 151)
@@ -131,7 +132,8 @@ def generate_plots(out_dir: Path):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--out-dir", default="assignment2_kitti_outputs")
+    default_out = str(Path(__file__).resolve().parent / "assignment2_kitti_outputs")
+    parser.add_argument("--out-dir", default=default_out)
     args = parser.parse_args()
     generate_plots(Path(args.out_dir))
 

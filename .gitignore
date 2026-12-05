@@ -12,6 +12,7 @@ kitti_data/
 assignment2_kitti_outputs/sample_kitti_frames/
 assignment2_kitti_outputs/kitti_mlp_baseline.pth
 assignment2_outputs/
+test_run/
 
 # OS / IDE
 .DS_Store

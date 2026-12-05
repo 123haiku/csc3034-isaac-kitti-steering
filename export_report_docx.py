@@ -51,7 +51,7 @@ def _add_page_number_footer(section):
 
 
 def _add_formatted_runs(p, text: str, base_size: float = 10.0):
-    tokens = re.split(r"(\*\*[^*]+\*\*|`[^`]+`)", text)
+    tokens = re.split(r"(\*\*[^*]+\*\*|`[^`]+`|\*[^*\s][^*]*\*)", text)
     for tok in tokens:
         if not tok:
             continue
@@ -64,6 +64,10 @@ def _add_formatted_runs(p, text: str, base_size: float = 10.0):
             r.font.name = "Consolas"
             r.font.size = Pt(base_size - 0.8)
             r.font.color.rgb = RGBColor(0x0F, 0x4C, 0x81)
+        elif tok.startswith("*") and tok.endswith("*") and len(tok) > 2:
+            r = p.add_run(tok[1:-1])
+            r.font.italic = True
+            r.font.size = Pt(base_size)
         else:
             r = p.add_run(tok)
             r.font.size = Pt(base_size)
@@ -200,10 +204,29 @@ def create_report_docx():
         r2.font.size = Pt(8.0)
         r2.font.color.rgb = RGBColor(0x47, 0x55, 0x69)
 
-    sp = doc.add_paragraph()
-    sp.paragraph_format.space_after = Pt(4)
-
     lines = REPORT_MD.read_text(encoding="utf-8").splitlines()
+    repo_url = ""
+    for ln in lines[:15]:
+        s = ln.strip()
+        if s.startswith("**Repository**:"):
+            repo_url = s.split(":", 1)[1].strip()
+            break
+    if repo_url:
+        repo_p = doc.add_paragraph()
+        repo_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        repo_p.paragraph_format.space_before = Pt(2)
+        repo_p.paragraph_format.space_after = Pt(4)
+        rr1 = repo_p.add_run("Repository: ")
+        rr1.font.size = Pt(8.5)
+        rr1.font.bold = True
+        rr1.font.color.rgb = RGBColor(0x47, 0x55, 0x69)
+        rr2 = repo_p.add_run(repo_url)
+        rr2.font.size = Pt(8.5)
+        rr2.font.name = "Consolas"
+        rr2.font.color.rgb = RGBColor(0x03, 0x69, 0xA1)
+    else:
+        sp = doc.add_paragraph()
+        sp.paragraph_format.space_after = Pt(4)
     table_rows: list[list[str]] = []
     in_table = False
 

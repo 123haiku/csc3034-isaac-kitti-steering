@@ -21,13 +21,19 @@ DEFAULT_DRIVES = [
 
 def _extract_kitti_zip(zip_path: Path, output_dir: Path) -> int:
     extracted_imgs = 0
+    out_root = output_dir.resolve()
     with zipfile.ZipFile(zip_path, "r") as zf:
         for member in zf.namelist():
-            if "/image_02/data/" in member and member.endswith(".png"):
-                zf.extract(member, output_dir)
+            is_img = "/image_02/data/" in member and member.endswith(".png")
+            is_oxts = "/oxts/" in member and (member.endswith(".txt") or member.endswith("dataformat.txt"))
+            if not (is_img or is_oxts):
+                continue
+            dest = (out_root / member).resolve()
+            if not dest.is_relative_to(out_root):
+                raise ValueError(f"Unsafe zip member path detected: {member}")
+            zf.extract(member, output_dir)
+            if is_img:
                 extracted_imgs += 1
-            elif "/oxts/" in member and (member.endswith(".txt") or member.endswith("dataformat.txt")):
-                zf.extract(member, output_dir)
     return extracted_imgs
 
 
@@ -47,7 +53,7 @@ def download_and_extract_drive(date_str: str, drive_id: str, output_dir: Path) -
     )
     print(f"[DOWNLOAD] {drive_name} from {url} ...", flush=True)
 
-    temp_root = Path("D:/") if Path("D:/").exists() else Path(tempfile.gettempdir())
+    temp_root = Path(tempfile.gettempdir())
     fd, tmp_zip_path = tempfile.mkstemp(prefix=f"{drive_name}_", suffix=".zip", dir=str(temp_root))
     os.close(fd)
     try:
@@ -75,15 +81,6 @@ def main():
 
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
-
-    # Extract pre-downloaded drive 0048 if present on D:\
-    pre_0048 = Path("D:/kitti_0048.zip")
-    if pre_0048.exists():
-        drive_dir = out_dir / "2011_09_26" / "2011_09_26_drive_0048_sync"
-        if not list((drive_dir / "image_02" / "data").glob("*.png")):
-            n = _extract_kitti_zip(pre_0048, out_dir)
-            print(f"[OK] Extracted {n} frames from {pre_0048}.", flush=True)
-        pre_0048.unlink()
 
     total = 0
     for date_str, drive_id in DEFAULT_DRIVES:

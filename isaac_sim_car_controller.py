@@ -14,6 +14,8 @@ from pathlib import Path
 
 from isaacsim import SimulationApp
 
+REPO_ROOT = Path(__file__).resolve().parent
+
 parser = argparse.ArgumentParser(description="NVIDIA Isaac Sim Autonomous Vehicle CNN Controller")
 parser.add_argument("--headless", action="store_true", help="Run Isaac Sim without GUI window")
 parser.add_argument("--steps", type=int, default=1800, help="Number of simulation steps to run (max 1800)")
@@ -22,8 +24,8 @@ parser.add_argument("--infer-interval", type=int, default=3, help="Run CNN infer
 parser.add_argument("--steer-gain", type=float, default=2.5, help="Angular velocity gain on CNN steering prediction")
 parser.add_argument("--mode", choices=["hybrid", "cnn"], default="hybrid", help="Controller mode: hybrid (DAVE-2 CNN + Mamdani Fuzzy Supervisor) or cnn (pure DAVE-2 CNN)")
 parser.add_argument("--no-follow-cam", action="store_true", help="Disable automatic chase camera tracking in GUI viewport")
-parser.add_argument("--weights-npz", default="assignment2_kitti_outputs/kitti_cnn_weights.npz", help="Portable CNN weights (.npz)")
-parser.add_argument("--out-dir", default="assignment2_kitti_outputs", help="Directory for captures & telemetry")
+parser.add_argument("--weights-npz", default=str(REPO_ROOT / "assignment2_kitti_outputs" / "kitti_cnn_weights.npz"), help="Portable CNN weights (.npz)")
+parser.add_argument("--out-dir", default=str(REPO_ROOT / "assignment2_kitti_outputs"), help="Directory for captures & telemetry")
 args, _ = parser.parse_known_args()
 
 simulation_app = SimulationApp({
@@ -308,8 +310,8 @@ def build_urban_road_scene(stage, road_end_x: float = 21.5):
     syaw_deg = math.degrees(road_heading_rad(0.0))
     add_box(stage, "/World/Environment/StartLine", (0.10, road_w * 0.86, 0.0020), (0.0, sy, 0.0032), syaw_deg, mat_white, collision=False)
 
-    # Overhead Finish Gantry and Finish Line at x = 17.0 m (target zone for 1800-step course)
-    fx = 17.0
+    # Overhead Finish Gantry and Finish Line scaled to the course extent (default x = 17.0 m)
+    fx = min(17.0, road_end_x - 2.0)
     fy = road_center_y(fx)
     fyaw = road_heading_rad(fx)
     fyaw_deg = math.degrees(fyaw)
@@ -447,9 +449,10 @@ def main():
     # Wide-angle dashcam mounted cleanly in front of the sedan bumper
     cam_init_eye = (0.18 * math.cos(init_yaw), road_center_y(0.0) + 0.18 * math.sin(init_yaw), 0.135)
     cam_init_tgt = (1.8 * math.cos(init_yaw), road_center_y(0.0) + 1.8 * math.sin(init_yaw), 0.04)
+    cam_tick_rate = 60.0 / max(1, int(args.infer_interval))
     front_cam = RtxCamera(
         "/World/FrontBumperCamera",
-        tick_rate=20.0,
+        tick_rate=cam_tick_rate,
         translations=np.array(cam_init_eye, dtype=np.float32),
         orientations=look_at_quat_wxyz(cam_init_eye, cam_init_tgt),
     )
@@ -481,12 +484,14 @@ def main():
     geom_scale = 2.0 / road_half_w  # Maps 0.45 m Jetbot half-lane -> 2.0 m full-scale urban half-lane
 
     viewport_mgr = None
+    viewport_warned = False
     if not args.headless and not args.no_follow_cam:
         try:
             from isaacsim.core.rendering_manager import ViewportManager
 
             viewport_mgr = ViewportManager
-        except Exception:
+        except Exception as exc:
+            print(f"[WARN] GUI chase camera unavailable ({exc}); continuing without viewport tracking.", flush=True)
             viewport_mgr = None
 
     telemetry_rows = []
@@ -521,8 +526,10 @@ def main():
                         eye=[vx - 1.15 * math.cos(yaw), vy - 1.15 * math.sin(yaw), 0.52],
                         target=[vx + 0.70 * math.cos(yaw), vy + 0.70 * math.sin(yaw), 0.08],
                     )
-            except Exception:
-                pass
+            except Exception as exc:
+                if not viewport_warned:
+                    print(f"[WARN] Chase camera update skipped ({exc}).", flush=True)
+                    viewport_warned = True
 
         simulation_app.update()
 
@@ -614,6 +621,8 @@ def main():
     xs = [r["pos_x"] for r in telemetry_rows]
     ys = [r["pos_y"] for r in telemetry_rows]
     steers = [r["cnn_raw_steering_rad"] for r in telemetry_rows]
+    w_cnns = [r["fuzzy_w_cnn"] for r in telemetry_rows]
+    applied_cmds = [r["applied_angular_cmd"] for r in telemetry_rows]
     wl = [r["wheel_left_rad_s"] for r in telemetry_rows]
     wr = [r["wheel_right_rad_s"] for r in telemetry_rows]
 
@@ -630,13 +639,7 @@ def main():
         right_edge_x.append(rx - 0.45 * nx)
         right_edge_y.append(ry - 0.45 * ny)
 
-    fig, axes = plt.subplots(1, 2, figsize=(13, 4.6))
-    axes[0].fill_betweenx(
-        center_ys,
-        0,
-        0,
-        alpha=0.0,
-    )
+    fig, axes = plt.subplots(1, 3, figsize=(16, 4.5))
     axes[0].plot(left_edge_x, left_edge_y, color="#7f7f7f", linestyle="-", linewidth=1.2, label="Road Edges (±0.45 m)")
     axes[0].plot(right_edge_x, right_edge_y, color="#7f7f7f", linestyle="-", linewidth=1.2)
     axes[0].plot(road_xs, center_ys, "k--", label="Road Centerline", linewidth=1.6)
@@ -647,23 +650,31 @@ def main():
     axes[0].grid(alpha=0.3)
     axes[0].legend(fontsize=8)
 
-    axes[1].plot(times, steers, color="#d62728", label="CNN Raw Steering (rad)", linewidth=1.8)
-    ax2 = axes[1].twinx()
-    ax2.plot(times, wl, color="#2ca02c", linestyle=":", label="Left Wheel (rad/s)", alpha=0.85)
-    ax2.plot(times, wr, color="#9467bd", linestyle="-.", label="Right Wheel (rad/s)", alpha=0.85)
-    plot_title = (
-        "Closed-Loop Hybrid Neuro-Fuzzy & Wheel Actuation"
-        if args.mode == "hybrid"
-        else "Closed-Loop CNN Inference & Wheel Actuation"
-    )
-    axes[1].set_title(plot_title, fontweight="bold")
+    axes[1].plot(times, steers, color="#d62728", label="CNN Raw Steering (rad)", linewidth=1.5)
+    axes[1].plot(times, applied_cmds, color="#1f77b4", linestyle="--", label="Applied Yaw Cmd (rad/s)", linewidth=1.4, alpha=0.85)
     axes[1].set_xlabel("Simulation Time (s)")
-    axes[1].set_ylabel("CNN Steering Output (rad)", color="#d62728")
-    ax2.set_ylabel("Wheel Velocity (rad/s)")
+    axes[1].set_ylabel("Steering / Angular Cmd", color="#1f77b4")
     axes[1].grid(alpha=0.3)
-    lines1, labels1 = axes[1].get_legend_handles_labels()
-    lines2, labels2 = ax2.get_legend_handles_labels()
-    axes[1].legend(lines1 + lines2, labels1 + labels2, loc="upper right", fontsize=8)
+    if args.mode == "hybrid":
+        ax_w = axes[1].twinx()
+        ax_w.plot(times, w_cnns, color="#2ca02c", linewidth=1.8, label="Fuzzy Weight w_CNN")
+        ax_w.set_ylabel("Mamdani Authority w_CNN", color="#2ca02c")
+        ax_w.set_ylim(0.0, 1.05)
+        l1, lb1 = axes[1].get_legend_handles_labels()
+        l2, lb2 = ax_w.get_legend_handles_labels()
+        axes[1].legend(l1 + l2, lb1 + lb2, loc="lower right", fontsize=7.5)
+        axes[1].set_title("CNN Steering & Live Mamdani Arbitration", fontweight="bold")
+    else:
+        axes[1].legend(loc="lower right", fontsize=8)
+        axes[1].set_title("Pure CNN Steering & Yaw Command", fontweight="bold")
+
+    axes[2].plot(times, wl, color="#2ca02c", linestyle="-", label="Left Wheel (rad/s)", linewidth=1.5)
+    axes[2].plot(times, wr, color="#9467bd", linestyle="--", label="Right Wheel (rad/s)", linewidth=1.5)
+    axes[2].set_title("Differential Wheel Actuation", fontweight="bold")
+    axes[2].set_xlabel("Simulation Time (s)")
+    axes[2].set_ylabel("Wheel Velocity (rad/s)")
+    axes[2].grid(alpha=0.3)
+    axes[2].legend(loc="upper right", fontsize=8)
 
     fig.tight_layout()
     fig.savefig(out_dir / "isaac_sim_telemetry.png", dpi=300, bbox_inches="tight")

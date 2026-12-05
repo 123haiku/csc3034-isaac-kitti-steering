@@ -15,8 +15,9 @@ import sys
 import time
 from pathlib import Path
 
-# Allow seamless execution under NVIDIA Isaac Sim's python.bat on Windows/Linux
-_ISAAC_ML_BUNDLE = Path(r"D:\isaac-sim\extsDeprecated\omni.isaac.ml_archive\pip_prebundle")
+# Allow seamless execution under NVIDIA Isaac Sim's python.bat / python.sh on Windows/Linux
+_ISAAC_ROOT = Path(os.environ.get("ISAAC_SIM_PATH", r"D:\isaac-sim"))
+_ISAAC_ML_BUNDLE = _ISAAC_ROOT / "extsDeprecated" / "omni.isaac.ml_archive" / "pip_prebundle"
 if _ISAAC_ML_BUNDLE.exists() and str(_ISAAC_ML_BUNDLE) not in sys.path:
     sys.path.insert(0, str(_ISAAC_ML_BUNDLE))
 
@@ -24,7 +25,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
-from PIL import Image, ImageEnhance
+from PIL import Image
 import torch
 import torch.nn as nn
 import torch.optim as optim
@@ -118,12 +119,33 @@ def stratified_split(records: list[dict], train_ratio=0.70, val_ratio=0.15):
 
     rng.shuffle(train_idx)
     rng.shuffle(val_idx)
-    rng.shuffle(test_idx)
+    # Keep test records sorted chronologically by (drive, image_path) for clean trajectory plotting
+    test_idx.sort(key=lambda i: (records[i]["drive"], records[i]["image_path"]))
     return (
         [records[i] for i in train_idx],
         [records[i] for i in val_idx],
         [records[i] for i in test_idx],
     )
+
+
+def temporal_block_split(records: list[dict], train_ratio=0.70, val_ratio=0.15):
+    """Splits each KITTI drive into contiguous chronological train/val/test blocks to prevent temporal leakage."""
+    by_drive: dict[str, list[dict]] = {}
+    for r in records:
+        by_drive.setdefault(r["drive"], []).append(r)
+
+    train_recs, val_recs, test_recs = [], [], []
+    for drive in sorted(by_drive):
+        drive_recs = sorted(by_drive[drive], key=lambda r: r["image_path"])
+        n = len(drive_recs)
+        n_train = max(1, int(round(n * train_ratio)))
+        n_val = max(1, int(round(n * val_ratio))) if n >= 3 else 0
+        if n >= 2 and n_train + n_val >= n:
+            n_val = max(0, n - n_train - 1)
+        train_recs.extend(drive_recs[:n_train])
+        val_recs.extend(drive_recs[n_train : n_train + n_val])
+        test_recs.extend(drive_recs[n_train + n_val :])
+    return train_recs, val_recs, test_recs
 
 
 def crop_and_resize_roi(img: Image.Image, width: int, height: int) -> Image.Image:
@@ -226,7 +248,7 @@ class NvidiaEndToEndCNN(nn.Module):
 
 
 class BaselineMLP(nn.Module):
-    """3-hidden-layer Feedforward MLP benchmark operating on flattened RGB pixels."""
+    """2-hidden-layer Feedforward MLP benchmark operating on flattened 33x100 RGB pixels."""
 
     def __init__(self, in_features: int = 3 * MLP_HEIGHT * MLP_WIDTH):
         super().__init__()
@@ -338,19 +360,34 @@ def train_model(
 def evaluate_model(model: nn.Module, test_loader: DataLoader, device: torch.device):
     model.eval()
     y_true, y_pred = [], []
-    t0 = time.perf_counter()
     with torch.no_grad():
+        # Warm up CUDA kernels before timing
+        if device.type == "cuda":
+            for x, _ in test_loader:
+                _ = model(x.to(device))
+                torch.cuda.synchronize()
+                break
+        t0 = time.perf_counter()
         for x, y in test_loader:
             x = x.to(device)
             pred = model(x)
             y_pred.extend(pred.cpu().numpy().flatten().tolist())
             y_true.extend(y.numpy().flatten().tolist())
-    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        if device.type == "cuda":
+            torch.cuda.synchronize()
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
     y_true_arr = np.asarray(y_true, dtype=np.float64)
     y_pred_arr = np.asarray(y_pred, dtype=np.float64)
     metrics = compute_regression_metrics(y_true_arr, y_pred_arr)
     metrics["latency_ms_per_frame"] = elapsed_ms / max(1, len(y_true_arr))
     return y_true_arr, y_pred_arr, metrics
+
+
+def _load_state_dict_safe(ckpt_path: str, device: torch.device):
+    try:
+        return torch.load(ckpt_path, map_location=device, weights_only=True)
+    except TypeError:
+        return torch.load(ckpt_path, map_location=device)
 
 
 # ==========================================
@@ -455,10 +492,11 @@ def plot_benchmarks_and_predictions(
         ax.grid(axis="y", alpha=0.3)
         ax.tick_params(axis="x", rotation=12)
         for bar, v in zip(bars, vals):
+            v_disp = 0.0 if abs(v) < 5e-5 else v
             ax.text(
                 bar.get_x() + bar.get_width() / 2.0,
                 bar.get_height(),
-                f"{v:.4f}",
+                f"{v_disp:.4f}",
                 ha="center",
                 va="bottom",
                 fontsize=9,
@@ -510,9 +548,16 @@ def plot_benchmarks_and_predictions(
 # 5. Main Pipeline
 # ==========================================
 def main():
+    repo_root = Path(__file__).resolve().parent
     parser = argparse.ArgumentParser(description="Train and benchmark KITTI steering models.")
-    parser.add_argument("--kitti-dir", default="kitti_data", help="Path to extracted KITTI data.")
-    parser.add_argument("--out-dir", default="assignment2_kitti_outputs", help="Output folder.")
+    parser.add_argument("--kitti-dir", default=str(repo_root / "kitti_data"), help="Path to extracted KITTI data.")
+    parser.add_argument("--out-dir", default=str(repo_root / "assignment2_kitti_outputs"), help="Output folder.")
+    parser.add_argument(
+        "--split-mode",
+        choices=["frame", "block"],
+        default="frame",
+        help="Dataset split strategy: 'frame' (stratified quantile split) or 'block' (chronological per-drive blocks).",
+    )
     args = parser.parse_args()
 
     out_dir = Path(args.out_dir)
@@ -533,8 +578,14 @@ def main():
     )
     print(f"[DATA] Speed vf (m/s): mean={vfs.mean():.2f}, max={vfs.max():.2f}")
 
-    train_recs, val_recs, test_recs = stratified_split(records, 0.70, 0.15)
-    print(f"[SPLIT] Train={len(train_recs)} (x2 aug={len(train_recs)*2}), Val={len(val_recs)}, Test={len(test_recs)}")
+    if args.split_mode == "block":
+        train_recs, val_recs, test_recs = temporal_block_split(records, 0.70, 0.15)
+    else:
+        train_recs, val_recs, test_recs = stratified_split(records, 0.70, 0.15)
+    print(
+        f"[SPLIT] mode={args.split_mode} | Train={len(train_recs)} "
+        f"(x2 aug={len(train_recs)*2}), Val={len(val_recs)}, Test={len(test_recs)}"
+    )
 
     plot_dataset_eda(records, out_dir)
 
@@ -552,14 +603,14 @@ def main():
     cnn_model = NvidiaEndToEndCNN().to(device)
     cnn_ckpt = str(out_dir / "kitti_cnn_steering.pth")
     cnn_hist = train_model(cnn_model, cnn_train_loader, cnn_val_loader, device, CNN_LR, cnn_ckpt, "NVIDIA DAVE-2 CNN")
-    cnn_model.load_state_dict(torch.load(cnn_ckpt, map_location=device))
+    cnn_model.load_state_dict(_load_state_dict_safe(cnn_ckpt, device))
     y_true, y_pred_cnn, cnn_metrics = evaluate_model(cnn_model, cnn_test_loader, device)
 
     # 2. Train & Evaluate Feedforward MLP Baseline
     mlp_model = BaselineMLP().to(device)
     mlp_ckpt = str(out_dir / "kitti_mlp_baseline.pth")
     mlp_hist = train_model(mlp_model, mlp_train_loader, mlp_val_loader, device, MLP_LR, mlp_ckpt, "Feedforward MLP Baseline")
-    mlp_model.load_state_dict(torch.load(mlp_ckpt, map_location=device))
+    mlp_model.load_state_dict(_load_state_dict_safe(mlp_ckpt, device))
     _, y_pred_mlp, mlp_metrics = evaluate_model(mlp_model, mlp_test_loader, device)
 
     # 3. Evaluate Mean Baseline
@@ -568,13 +619,13 @@ def main():
     mean_metrics = compute_regression_metrics(y_true, y_pred_mean)
 
     # Export portable NumPy weights (.npz) for lightweight inference in Isaac Sim
+    cnn_cpu = cnn_model.cpu().eval()
     npz_path = str(out_dir / "kitti_cnn_weights.npz")
     state_np = {k: v.detach().cpu().numpy() for k, v in cnn_cpu.state_dict().items()}
     np.savez(npz_path, **state_np)
     print(f"[EXPORT] Saved portable NumPy weights to {npz_path}")
 
     # Export ONNX model for deployment / Isaac Sim compatibility
-    cnn_cpu = cnn_model.cpu().eval()
     dummy = torch.randn(1, 3, IMG_HEIGHT, IMG_WIDTH)
     onnx_path = str(out_dir / "kitti_cnn_steering.onnx")
     try:

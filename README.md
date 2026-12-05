@@ -9,15 +9,17 @@ This repository contains the complete implementation, benchmark evaluation, NVID
 - **Real-World Dataset:** 583 synchronized frames across 6 **KITTI Raw Data** urban driving drives (`2011_09_26_drive_0001_sync`, `0002`, `0005`, `0013`, `0048`, `0052`), pairing front RGB frames (`image_02`) with OXTS GPS/IMU telemetry (`v_f`, `ω_z`) via `download_kitti.py`.
 - **Neural Network:** 9-layer NVIDIA DAVE-2-inspired Convolutional Neural Network (`252,691` parameters; 5 `Conv2d` + `BatchNorm2d` + `ELU` layers and 4 `Linear` layers) predicting continuous steering angle `θ` from `66 × 200` cropped road ROI frames.
 - **Simulation Platform (Compulsory):** **NVIDIA Isaac Sim 6.2.0** standalone Python API (`isaac_sim_car_controller.py`) driving a `WheeledRobot` along a procedural OpenUSD curved urban road track using live `320 × 480` RTX `CameraSensor` inference via `NumpyDave2CNN`.
-- **Hybrid Intelligent System (Live + Report):** **Mamdani Neuro-Fuzzy Supervisory Controller (ANFIS)** blending DAVE-2 CNN predictions with curb-distance and vehicle-speed safety rules (`generate_hybrid_diagrams.py` & `isaac_sim_car_controller.py`).
+- **Hybrid Intelligent System (Live + Report):** **Mamdani Neuro-Fuzzy Supervisory Controller** blending DAVE-2 CNN predictions with curb-distance and vehicle-speed safety rules (`generate_hybrid_diagrams.py` & `isaac_sim_car_controller.py`).
 
 ## Benchmark Results (Held-Out KITTI Test Set, `N = 87`)
 
 | Model | Parameters | Epochs | Test MSE (`rad²`) | Test RMSE (`rad`) | Test MAE (`rad`) | Test `R²` | Latency (`ms/frame`) |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| Mean Baseline | 1 | — | 0.00271 | 0.05204 | 0.02792 | -0.0000 | — |
-| Feedforward MLP | 2,551,681 | 28 | 0.00055 | 0.02356 | 0.01628 | 0.7951 | 0.06 |
-| **DAVE-2 CNN (Ours)** | **252,691** | **43** | **0.00017** | **0.01311** | **0.00865** | **0.9365** | **0.41** |
+| Mean Baseline | 1 | — | 0.00271 | 0.05204 | 0.02792 | 0.0000 | — |
+| Feedforward MLP (`33×100`) | 2,551,681 | 28 | 0.00055 | 0.02356 | 0.01628 | 0.7951 | 0.06 |
+| **DAVE-2 CNN (`66×200`, Ours)** | **252,691** | **43** | **0.00017** | **0.01311** | **0.00865** | **0.9365** | **0.41** |
+
+*(Default `--split-mode frame` reproduces the published checkpoints above; under chronological per-drive `--split-mode block` (`409/88/86` frames), DAVE-2 CNN achieves `MSE = 0.00081` / `RMSE = 0.02848 rad` / `MAE = 0.02165 rad`, still cutting MSE by 33.2% vs. the MLP `0.00121`.)*
 
 ![Dataset EDA](assignment2_kitti_outputs/dataset_eda.png)
 ![Benchmark Comparison](assignment2_kitti_outputs/benchmark_comparison.png)
@@ -39,6 +41,8 @@ This repository contains the complete implementation, benchmark evaluation, NVID
 │   ├── assignment2_report.md        # Complete 10-section technical report
 │   └── CSC3034_Assignment2_Report.docx  # Submission-ready Word report (6 pages, <10 limit)
 ├── assignment2_kitti_outputs/       # Trained CNN weights (.pth/.npz), metrics JSON, CSV & 300-DPI plots
+├── tests/
+│   └── test_sanity.py               # Sanity & PyTorch-vs-NumPy inference parity checks
 ├── alternatives/
 │   └── wall_following_robot/        # Archived earlier UCI 24-sensor prototype
 ├── requirements.txt
